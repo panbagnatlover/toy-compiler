@@ -55,9 +55,10 @@ void merge_dll(DLL *arr, DLLElem *elem, DLL *dll) {
 /* Re-chain DLL by an ordering function. */
 void sort_dll(DLL *dll, SortFunc sort_func);
 
-/* Insert new obj at the location of obj. If obj
- * is NULL, insert upfront. */
-void insert_ddl_elem(DLLElem *new_obj, DLLElem *obj, DLL *dll) {
+/* Insert new obj at the location of obj. */
+void insert_dll_elem(DLLElem *new_obj, DLLElem *obj, DLL *dll) {
+    if (!obj) raise error;
+
     prev_slot = slot->prev;
     next_slot = slot;
     slot = old_slot;

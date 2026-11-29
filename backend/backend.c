@@ -39,17 +39,18 @@ int backend(Context *c) {
 
     /* Instruction selection. */
     blocks = selection(blocks, c);  // TODO: dominator and memory chain
+    simplifyCFG(entry);
+    blocks = orderCFG(entry);
+
+    /* Loop indexing. */
+    loop_indexing(entry);  // TODO
+    insert_critical_edge_blocks(loops);
+    blocks = orderCFG(entry);
 
     /* Pre-alloc scheduling. */
     LivenessContext *lc = liveness_vreg(blocks);
     LivenessDFAObject *objs = (LivenessDFAObject *) lc->objs->arr;
     scheduling(blocks, true, objs);
-
-    /* TODO */
-    // Build live intervals
-
-    /* Loop indexing. */
-    loop_indexing(entry);  // TODO
 
     /* Register allocation. */
     allocation(live_ranges);  // TODO

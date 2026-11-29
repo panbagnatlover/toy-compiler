@@ -68,6 +68,8 @@ void free_block_info(BlockInfo *block_info) {
     free(block_info);
 }
 
+// TODO: pre-allocate empty blocks at critical edges
+// of loops before running live variable analysis.
 void scheduling(Array *blocks, bool pre_alloc, LivenessDFAObject *objs) {
     /* Liveness analysis must be run before pre-allocation scheduling. */
     if (pre_alloc && !objs) raise error;
@@ -615,7 +617,7 @@ void listScheduling(
             InstInfo *pred_info = &inst_info_arr[inst_order[key]];
             pred_info->outdegree--;
             if (!pred_info->outdegree)
-                insert_ddl_elem(pred_info->inst, NULL, &worklist);
+                insert_dll_elem(pred_info->inst, worklist.head, &worklist);
         }
 
         /* Update curr_live. Estimate reg_pressure as

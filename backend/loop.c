@@ -176,3 +176,48 @@ for block in blocks {
         loop = loop->parent;
     }
 }
+
+/* Returns true if loop a contains loop b. */
+bool contain_loop(Loop *a, Loop *b) {
+    Loop *p = b;
+    while (a != p) p = p->parent;
+    return a == p;
+}
+
+/* Insert sentinel blocks at critical loop edges.
+ * this is to support live interval splitting during
+ * reg allocation. */
+void insert_critical_edge_blocks(Array *loops) {
+    for (loop in loops) {
+        get loop header;
+        for (p in header->predecessors) {
+            /* Only consider predecessors outside the loop. */
+            if (p info ->innermost_loop == loop) continue;
+
+            /* If the predecessor of a loop header
+             * has multiple successors, create a sentinel
+             * block between the predecessor and the
+             * loop header. */
+            if (p->bl1) {
+                Block *b = create new block on arena;
+                b->type = CRITICAL_LOOP_BLOCK;
+                if (p->bl1 == header) p->bl1 = b;
+                else b->bl0 = b;
+                push_array(p, &b->predecessors);
+                
+                b->bl0 = header;
+                for (block in header->predecessors) {
+                    if (block == p) replace p with b;
+                }
+
+                /* Assign newly created block to the loop
+                 * of the predecessor. */
+                block info of b -> innermost_loop = p info -> innermost_loop;
+            }
+        }
+        for (e in loop exits) {
+            /* Only consider exits outside the loop. */
+            
+        }
+    }
+}
