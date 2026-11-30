@@ -9,6 +9,8 @@ void local_cp(Block *block) {
 }
 
 /* Dead code elimination. */
+// TODO: if a dead def has side effects, such as function call,
+// cannot remove.
 void dce(Array *blocks, LivenessContext *liveness_context) {
     BitArray *tmp_use = bitarray();
     BitArray *tmp_def = bitarray();

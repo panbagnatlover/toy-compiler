@@ -37,6 +37,8 @@ int backend(Context *c) {
     simplifyCFG(entry);
     blocks = orderCFG(entry);
 
+    // TODO: mark each var stack variable or reg.
+
     /* Instruction selection. */
     blocks = selection(blocks, c);  // TODO: dominator and memory chain
     simplifyCFG(entry);
