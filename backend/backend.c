@@ -3,9 +3,12 @@
 
 #include "context.h"
 #include "cfg.h"
+#include "loop.h"
 #include "aliasmap.h"
 #include "optimization.h"
 #include "scheduling.h"
+#include "profiling.h"
+#include "allocation.h"
 
 /* Input is a list of instructions. */
 int backend(Context *c) {
@@ -37,7 +40,8 @@ int backend(Context *c) {
     simplifyCFG(entry);
     blocks = orderCFG(entry);
 
-    // TODO: mark each var stack variable or reg.
+    /* Mark each var stack variable or reg. */
+    tag_var_type(blocks);
 
     /* Instruction selection. */
     blocks = selection(blocks, c);  // TODO: dominator and memory chain
@@ -45,24 +49,38 @@ int backend(Context *c) {
     blocks = orderCFG(entry);
 
     /* Loop indexing. */
-    loop_indexing(entry);  // TODO
-    insert_critical_edge_blocks(loops);
+    LoopContext *loop_c = loop_indexing(entry);
+    insert_critical_edge_blocks(loop_c, c->block_arena);
     blocks = orderCFG(entry);
 
+    /* Profiling. */
+    Array *loop_weights = loop_profiling(loop_c);
+    Array *block_weights = block_profiling(blocks, loop_c, loop_weights);
+
     /* Pre-alloc scheduling. */
-    LivenessContext *lc = liveness_vreg(blocks);
-    LivenessDFAObject *objs = (LivenessDFAObject *) lc->objs->arr;
+    LivenessContext *live_c = liveness_vreg(blocks);
+    LivenessDFAObject *objs = (LivenessDFAObject *) live_c->objs->arr;
     scheduling(blocks, true, objs);
 
     /* Register allocation. */
-    allocation(live_ranges);  // TODO
-    
+    void allocation(blocks, block_weights, loop_c, objs);
+
     /* Peephole optimization. */
     // TODO
 
     /* Run simplification after peephole. */
     simplifyCFG(entry);
     blocks = orderCFG(entry);
+
+    /* TODO: replace stack variables with offset locations.
+     * Keep a var -> offset dict, for every instruction,
+     * scan stack allocated vars, for each var, if no loc,
+     * assign to curr_offset, assign dict, increment
+     * curr_offset. Taken into account alignment and large
+     * offsets. This needs to happen before scheduling.
+     * TODO: ADR a, b -> change to ADD a, SP, #offset if b is offset.
+     * TODO: act as a legalizer. Take into account
+     * constant size limits. */
 
     /* 2nd round scheduling. */
     scheduling(blocks, false, NULL);

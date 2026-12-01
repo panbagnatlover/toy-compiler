@@ -19,47 +19,18 @@
  * and MOV insertion accompanies by block insertion
  * is easier to implement. This is different from LLVM.
  * 
- * TODO: b tree?
+ * TODO: separate out slot and interval implementation?
+ * TODO: change block_info->loop to lc->block_to_loop[block->ind]
+ * TODO: follow up. Right now a block's execution weight
+ * is estimated by its loop execution weight. But a block
+ * can have its own execution weight too.
  */
 
-#include "arena.h"
-#include "array.h"
+#include "sarray.h"
 #include "pqueue.h"
-#include "inst.h"
 #include "block.h"
-#include "liveness.h"
-
-#define NUM_REG 30
-#define MIN_SPLIT_INTERVAL_SIZE 3
-#define MIN_SPLIT_INTER_BLOCK_SPARCITY_THRES 2
-
-typedef struct {
-    Arena var_info;
-    /* Var * -> VarInfo *.
-     * Use a dict because var arena can expand in size
-     * as new variables are created from splitting and
-     * spilling. */
-    Dict var_to_info;  // Var * to VarInfo *.
-
-    Arena slots;
-    /* Inst * -> Slot *.
-     * Use a dict because inst arena can expand in size
-     * as new instructions are created from splitting
-     * and spilling. */
-    Dict inst_to_slot;  
-
-    Arena loop_info;
-    Array loop_to_info;
-
-    Arena block_info;
-    /* Block * -> BlockInfo *.
-     * Use a dict because block arena can expand in size
-     * as new blocksa re created from hot loop splitting. */
-    Dict block_to_info;
-
-    // Reg -> interval assignment mapping
-    TBD *reg_intervals[NUM_REG]; // TODO - cranelift uses a btree
-} RegAllocContext;
+#include "loop.h"
+#include "allocation.h"
 
 typedef struct {
     DLLElem *prev;
@@ -67,8 +38,6 @@ typedef struct {
     size_t ind;  // Represents local order in a block.
     Inst *inst;  // The instruction right after the slot.
 } Slot;
-
-// TODO: sorted array of intervals, name it TBD
 
 typedef struct {
     Slot *start;
@@ -81,8 +50,8 @@ typedef struct {
 
 typedef struct {
     int est_profit;
-    TBD *split_intervals;
-    TBD *orig_intervals_after_split;
+    SArray *split_intervals;
+    SArray *orig_intervals_after_split;
 } SplitProfit;
 
 typedef struct {
@@ -93,28 +62,16 @@ typedef struct {
 
 typedef struct {
     Var *var;
-    TBD intervals;  // Live intervals for a var
+    SArray intervals;  // Live intervals for a var
     Reg assigned_reg;  // 0 = spill
     int spill_weight;  // SIZE_MAX = unset
 } VarInfo;
 
-typedef struct {
-    DLL slots;
-    Loop *loop;  // Innermost loop
-} BlockInfo;
-
-typedef struct {
-    Loop *loop;
-    Block *header;
-    TBD intervals;
-    int execution_weight;
-} LoopInfo;
-
-void insert_live_interval(TBD *array, LiveInterval *interval) {
+void insert_live_interval(SArray *array, LiveInterval *interval) {
 
 }
 
-void remove_live_interval(TBD *array, LiveInterval *interval) {
+void remove_live_interval(SArray *array, LiveInterval *interval) {
 
 }
 
@@ -128,22 +85,22 @@ bool eq_live_interval(LiveInterval *i1, LiveInterval *i2) {
 
 /* Returns true if l1 intervals completely cover l2 intervals.
  * Var does not matter. */
-bool cover_live_interval_set(TBD *l1, TBD *l2) {
+bool cover_live_interval_set(SArray *l1, SArray *l2) {
 
 }
 
 /* Remove intervals that exist in both l1 and l2 from l1. */
-void diff_live_interval_set(TBD *l1, TBD *l2) {
+void diff_live_interval_set(SArray *l1, SArray *l2) {
 
 }
 
 /* Merge l2 into l1. l2 cannot interfere with l1. */
-void merge_live_interval_set(TBD *l1, TBD *l2) {
+void merge_live_interval_set(SArray *l1, SArray *l2) {
 
 }
 
 /* Split v2 from v1. Update v1 in place. Var does not matter. */
-void split_live_interval_set(TBD *l1, TBD *l2) {
+void split_live_interval_set(SArray *l1, SArray *l2) {
 
 }
 
@@ -155,13 +112,13 @@ void split_live_interval_set(TBD *l1, TBD *l2) {
 // }
 
 /* Returns true if two live interval sets interfere. */
-bool has_interference(TBD *r1, TBD *r2) {
+bool has_interference(SArray *r1, SArray *r2) {
     // TODO
 }
 
 /* Given two live interval sets l1 and l2, return all
  * intervals in l2 that interferes with l1. */
-TBD *query_interference(TBD *l1, TBD *l2) {
+SArray *query_interference(SArray *l1, SArray *l2) {
     // TODO
 }
 
@@ -173,7 +130,7 @@ int priority_func(VarInfo *info) {
 /* Given live intervals, find a free reg that can fit
  * the live intervals. */
 // TODO - consider better search method than linear?
-Reg find_free_reg(TBD *intervals, Array *reg_intervals) {
+Reg find_free_reg(SArray *intervals, Array *reg_intervals) {
     for (uint8_t r = 0; r < NUM_REG; r++) {
         if (has_interference(intervals, reg_intervals[r]))
             continue;
@@ -182,7 +139,7 @@ Reg find_free_reg(TBD *intervals, Array *reg_intervals) {
     return SPILLED;
 }
 
-LiveInterval *find_live_interval_at_slot(TBD *intervals, Slot *slot) {
+LiveInterval *find_live_interval_at_slot(SArray *intervals, Slot *slot) {
 
 }
 
@@ -230,7 +187,7 @@ Slot *mov_insertion(Slot *slot, Var *lhs, Var *rhs) {
     inst_to_slot[inst] = n_slot;
 
     insert_dll_elem(n_inst, slot->inst, &slot->inst->block->insts);
-    insert_dll_elem(n_slot, slot, &block_info[slot->inst->block]->slots);
+    insert_dll_elem(n_slot, slot, &c->block_to_slots[slot->inst->block->ind]);
 
     /* Renumber subsequent slots. */
     n_slot->ind = ((Slot *) n_slot->prev)->ind++;
@@ -244,14 +201,14 @@ Slot *mov_insertion(Slot *slot, Var *lhs, Var *rhs) {
     return n_slot;
 }
 
-void allocation(Array *blocks, LivenessDFAObject *objs) {
+void allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDFAObject *objs) {
     // TODO: precolor
     if (NUM_REG - precolored_regs < MAX_OPERAND) raise error;
 
     RegAllocContext *c = init_reg_alloc_context();
 
-    /* Create live intervals and slots. */
-    init_alloc(blocks, objs, c);
+    /* Create live intervals, slots, and loop intervals. */
+    init_alloc(blocks, lc, objs, c);
 
     /* Coalescing pre-pass. */
     coalescing(blocks, c);
@@ -335,12 +292,12 @@ void allocation(Array *blocks, LivenessDFAObject *objs) {
                     split_around_loop(info, winner, &worklist);
                     break;
                 case INTER_BLOCK:
-                    ranges = split_around_block(info, winner);
+                    ranges = split_around_block(info, winner, &worklist);
                     spill background range;
                     push foreground ranges to queue;
                     break;
                 case INTRA_BLOCK:
-                    ranges = split_within_block(info, winner);
+                    ranges = split_within_block(info, winner, &worklist);
                     spill foreground ranges;
                     push background range to queue;
                     break;
@@ -365,6 +322,8 @@ void allocation(Array *blocks, LivenessDFAObject *objs) {
         }
     }
 
+    post_alloc_peephole(blocks);
+
 cleanup:
     free_reg_alloc_context(c);
 }
@@ -375,25 +334,22 @@ RegAllocContext *init_reg_alloc_context(void) {
     return c;
 }
 
-/* Create var info, block info, slots. Populate live intervals
+/* Create var info, slots, and loop intervals. Populate live intervals
  * for each vreg variable. */
-// TODO: defs
-void init_alloc(Array *blocks, LivenessDFAObject *objs, RegAllocContext *c) {
+void init_alloc(Array *blocks, LoopContext *lc, LivenessDFAObject *objs, RegAllocContext *c) {
     /* Build live intervals from liveness state. */
     Dict *var_to_info;
-    Dict *block_to_info;
+    Array *loop_to_info;
 
     for each block {
-        /* Create block info. */
-        BlockInfo *b_info = create new block info;
-        block_to_info[block] = b_info;
+        DLL slots = &c->block_to_slots[block->ind];
 
         /* Initialize slot counter. Leave index gaps between 
          * slots to make reindexing after insertion efficient. */
         size_t slot_index = (block->insts.size + 1) * 4;
 
         /* Initialize slot for live-out's. */
-        initialize slot based on live out, insert to block_info->slots;
+        initialize slot based on live out, insert to slots;
         slot->ind = slot->index;
         slot_index -= 4;
 
@@ -405,7 +361,7 @@ void init_alloc(Array *blocks, LivenessDFAObject *objs, RegAllocContext *c) {
 
         /* Create slots and intervals from liveness states. */
         for each instruction {
-            create new slot, insert front to block_info->slots;
+            create new slot, insert front to block_to_slots[block->ind];
             slot->ind = slot_index;
             slot_index -= 4;
 
@@ -452,7 +408,7 @@ void init_alloc(Array *blocks, LivenessDFAObject *objs, RegAllocContext *c) {
             }
         }
 
-        initialize slot based on live in, insert to block_info->slots;
+        initialize slot based on live in, insert to slots;
         slot->ind = 0;
 
         /* Live in var must have already existed in the next slot. */
@@ -460,6 +416,13 @@ void init_alloc(Array *blocks, LivenessDFAObject *objs, RegAllocContext *c) {
             if (!var curr interval) raise error;
             extend start in curr_interval to slot;
             push curr_interval to intervals;
+        }
+    }
+
+    for (each loop in lc->loops) {
+        for each block in loop->blocks {
+            create interval from live in and live out slots;
+            add interval to loop_intervals[loop->ind];
         }
     }
 }
@@ -499,7 +462,6 @@ void coalescing(Array *blocks, RegAllocContext *c) {
              * consequence of prior rounds of coalescing. */
             if (inst is MOV r, r) {
                 /* Identify intervals before and after the MOV instruction. */
-                BlockInfo *b_info = block_to_info[block];
                 Slot *before_mov = inst_to_slot[inst];
                 Slot *after_mov = before_mov->next;
                 LiveInterval *a = find_live_interval_at_slot(l_info->intervals, before_mov);
@@ -508,7 +470,7 @@ void coalescing(Array *blocks, RegAllocContext *c) {
                 /* Remove the instruction and its slot. */
                 remove inst from a->uses;
                 remove inst from b->defs;
-                remove_ddl_elem(before_mov, &b_info->slots);
+                remove_ddl_elem(before_mov, &block_to_slots[block->ind]);
                 remove_ddl_elem(inst, &block->insts);
 
                 /* If the instruction resulted in separate intervals,
@@ -519,8 +481,40 @@ void coalescing(Array *blocks, RegAllocContext *c) {
     }
 }
 
+/* Post-allocation peephole round to clean up several
+ * patterns:
+ * 1. STR r1, [x]; LDR r2, [x] -> MOV r2, r1.
+ * Where x is a spilled vreg, r1 is not
+ * rewritten between the instructions, and
+ * x is not rewritten between the instructions.
+ * Note that nothing else can alias with [x]
+ * because x is a vreg lowered to the stack
+ * by the compiler.
+ * 2. LDR r0, [x]; LDR r1, [x] -> MOV r1, r0.
+ * Where x is a spilled vreg, and r0 is not
+ * rewritten between the instructions.
+ * 3. STR r0, [x]; STR r1, [x] -> drop first STR.
+ * Where x is a spilled vreg, and no LDR from x
+ * between the instructions.
+ * 4. defines r0; MOV r1, r0 -> defines r1.
+ * Where r0 is not used between instructions,
+ * r1 is not used or defined between
+ * instructions, and r0 is not used after
+ * the original MOV instruction.
+ * 5. MOV r, r -> remove directly.
+ * 6. MOV r0, r1; MOV r1, r0 -> drop second MOV.
+ * Where r0 and r1 are both not rewritten
+ * between the instructions. */
+void post_alloc_peephole(Array *blocks) {
+    for (block in blocks) {
+        for (inst in insts) {
+            if ()
+        }
+    }
+}
+
 void spilling(VarInfo *info, PQueue *worklist) {
-    mark info->var as a stack variable;
+    mark info->var->var_type == VAR_SPILLED;
 
     for (interval in info->intervals) {
         for (use in interval->uses) {
@@ -612,7 +606,7 @@ int calc_reg_pressure(VarInfo *info, RegAllocContext *c) {
     int total_regs;
 
     for each reg {
-        TBD *intervals = query_interference(info->intervals, c->reg_intervals);
+        SArray *intervals = query_interference(info->intervals, c->reg_intervals);
         if (intervals not empty) total_regs++;
         for (interval in intervals) {
             VarInfo * v_info = var_to_info[interval->var];
@@ -630,7 +624,7 @@ int calc_reg_pressure(VarInfo *info, RegAllocContext *c) {
  * to relieve reg pressure, or the profit of
  * assigning split intervals to register.
  * Take the greater value of the two. */
-SplitProfit calc_gross_profit(VarInfo *orig, TBD *split_intervals, RegAllocContext *c) {
+SplitProfit calc_gross_profit(VarInfo *orig, SArray *split_intervals, RegAllocContext *c) {
     int baseline = calc_spill_weight(orig);
 
     VarInfo split_info = {NULL, split_intervals, REG_NA, ...};
@@ -661,18 +655,18 @@ SplitStrategy try_hot_loop_splitting(VarInfo *info, RegAllocContext *c) {
     res.type = NO_SPLIT;
 
     for (each interval in info->intervals) {
-        get loop;
+        Loop *loop = get loop;
         if (loop is already assessed) continue;
         if (
             !cover_live_interval_set(
                 info->intervals,
-                loop_info->intervals
+                c->loop_intervals[loop->ind]
             )
         ) {
             add loop to assessed;
             continue;
         }
-        SplitProfit sp = calc_gross_profit(info, loop_info->intervals, c);
+        SplitProfit sp = calc_gross_profit(info, c->loop_intervals[loop->ind], c);
         if (!sp.est_profit) continue;
 
         /* Adjust profit by subtracting the execution weights
@@ -689,9 +683,9 @@ SplitStrategy try_hot_loop_splitting(VarInfo *info, RegAllocContext *c) {
         }
 
         for (e in loop->exits) {
-            Block *s = e->bl0 out of loop ? e->bl0 : e->bl1;
+            Block *s = e->bl0 not in loop->blocks ? e->bl0 : e->bl1;
             get slot at live in of s;
-            if (is_live(inf->var, slot))
+            if (is_live(info->var, slot))
                 sp.est_profit -= execution_weight of s;
         }
         if (sp.est_profit > res.profit) {
@@ -739,7 +733,7 @@ SplitStrategy try_inter_block_splitting(VarInfo *info, RegAllocContext *c) {
 
     /* Assess profitability of splits. */
     int cost = 0;
-    TBD *split_intervals;
+    SArray *split_intervals;
 
     for (each interval) {
         if (interval size < MIN_SPLIT_INTERVAL_SIZE) continue;
@@ -780,7 +774,7 @@ SplitStrategy try_intra_block_splitting(VarInfo *info, RegAllocContext *c) {
     res.sp.est_profit = 0;
     res.type = NO_SPLIT;
 
-    TBD *split_intervals;
+    SArray *split_intervals;
     int cost = 0;
 
     for (each interval) {
@@ -889,18 +883,17 @@ void split_around_loop(VarInfo *info, SplitStrategy strategy, PQueue *worklist) 
     }
 
     Loop *loop = (Loop *) strategy.interval_obj;
-    LoopInfo *loop_info = &loop_to_info[loop->ind];
 
     /* Insert MOV instructions. */
-    for (p in loop_info->header->predecessors) {
-        BlockInfo *p_info = block_info[p];
+    for (p in loop->header->predecessors) {
+        DLL *slots = &c->block_to_slots[p->ind];
         /* Only consider predecessors outside the loop. */
         if (p->innermost_loop == loop) continue;
         /* Only consider predecessors where info->var is
          * live out. */
-        if (!is_live(info->var, p_info->slots.tail)) continue;
+        if (!is_live(info->var, slots->tail)) continue;
 
-        Slot *n_slot = mov_insertion(p_info->slots.tail, n_var, info->var);
+        Slot *n_slot = mov_insertion(slots->tail, n_var, info->var);
 
         /* Update live intervals of the old variable. Mark
          * the old variable dead after the MOV insertion. */
@@ -921,17 +914,18 @@ void split_around_loop(VarInfo *info, SplitStrategy strategy, PQueue *worklist) 
     }
 
     for (l in loop->exits) {
-        /* Find the successor outside the loop. */
+        /* Find the successor outside the loop. The successor
+         * must be tagged a critical loop block. */
         Block *s;
-        if (!contain_loop(loop, l->bl0 loop)) s = l->bl0;
+        if (l->bl0->type == CRITICAL_LOOP_BLOCK) s = l->bl0;
         else s = l->bl1;
 
-        BlockInfo *s_info = block_info[s];
+        DLL *slots = &c->block_to_slots[s->ind];
 
         /* Only consider successors where info->var is live-in. */
-        if (!is_live(info->var, s_info->slots.head)) continue;
+        if (!is_live(info->var, slots->head)) continue;
 
-        Slot *n_slot = mov_insertion(((Slot *) s_info->slots.head)->next, info->var, n_var);
+        Slot *n_slot = mov_insertion(slots->head->next, info->var, n_var);
 
         /* Update live intervals of the old variable. By construction,
          * interval->end must already be greater than or equal to
@@ -960,7 +954,7 @@ void split_around_loop(VarInfo *info, SplitStrategy strategy, PQueue *worklist) 
  * new interval sets as well as the original background
  * interval set to worklist. */
 void split_around_block(VarInfo *info, SplitStrategy strategy, PQueue *worklist) {
-    TBD *split_intervals = (TBD *) strategy.interval_obj;
+    SArray *split_intervals = (SArray *) strategy.interval_obj;
 
     for (interval in split_intervals) {
         /* Create new var and var_info. */
@@ -1024,7 +1018,7 @@ void split_around_block(VarInfo *info, SplitStrategy strategy, PQueue *worklist)
  * block splitting, the original variable must be live at
  * split points by design. */
 void split_within_block(VarInfo *info, SplitStrategy strategy, PQueue *worklist) {
-    TBD *split_intervals = (TBD *) strategy.interval_obj;
+    SArray *split_intervals = (SArray *) strategy.interval_obj;
 
     for (interval in split_intervals) {
         /* Create new var and var_info. */

@@ -256,6 +256,11 @@ MInst *lower(Instruction *instruction) {
                 STR r, a;
             else if ...
 
+        case a = &b:
+            if a is vreg:
+                ADR a, b;  // Marking a = b.loc
+            else if...
+
         case COND:
             ...
             return;
