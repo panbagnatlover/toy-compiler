@@ -322,10 +322,8 @@ void allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDF
         }
     }
 
-    post_alloc_peephole(blocks);
-
 cleanup:
-    free_reg_alloc_context(c);
+    // TODO - free everything but keep slots
 }
 
 RegAllocContext *init_reg_alloc_context(void) {
@@ -483,34 +481,141 @@ void coalescing(Array *blocks, RegAllocContext *c) {
 
 /* Post-allocation peephole round to clean up several
  * patterns:
- * 1. STR r1, [x]; LDR r2, [x] -> MOV r2, r1.
- * Where x is a spilled vreg, r1 is not
+ * 1. STR r0, [x]; LDR r1, [x] -> MOV r1, r0.
+ * Where x is a spilled vreg, r0 is not
  * rewritten between the instructions, and
  * x is not rewritten between the instructions.
  * Note that nothing else can alias with [x]
  * because x is a vreg lowered to the stack
  * by the compiler.
  * 2. LDR r0, [x]; LDR r1, [x] -> MOV r1, r0.
- * Where x is a spilled vreg, and r0 is not
+ * Where x is a spilled vreg, x is not rewritten
+ * between the instructions, and r0 is not
  * rewritten between the instructions.
  * 3. STR r0, [x]; STR r1, [x] -> drop first STR.
  * Where x is a spilled vreg, and no LDR from x
  * between the instructions.
  * 4. defines r0; MOV r1, r0 -> defines r1.
- * Where r0 is not used between instructions,
- * r1 is not used or defined between
- * instructions, and r0 is not used after
- * the original MOV instruction.
- * 5. MOV r, r -> remove directly.
- * 6. MOV r0, r1; MOV r1, r0 -> drop second MOV.
+ * Where r0 has no use other than the MOV,
+ * and r1 is not used or defined between
+ * instructions.
+ * 5. MOV r1, r0; use r1 -> use r0.
  * Where r0 and r1 are both not rewritten
- * between the instructions. */
-void post_alloc_peephole(Array *blocks) {
+ * between instructions.
+ * 6. MOV r, r -> remove directly.
+ * 7. MOV r1, r0; MOV r0, r1 -> drop second MOV.
+ * Note that this would be taken care of by 5 and 6.
+ * 8. define r; define r. -> drop first def.
+ * Where r is not used between instructions. */
+void post_alloc_peephole(Array *blocks, RegAllocContext *c) {
+    // TODO: still need slots from alloc. Rest tmp structures can be removed by this point
     for (block in blocks) {
-        for (inst in insts) {
-            if ()
+        /* Forward pass: handle scenarios 1, 2, 5, 6, 7. */
+        last_load;
+        last_store;
+        last_write;
+
+        for (each inst) {
+            if (inst is ldr r, x) {
+                str_inst = last_store[x];
+                ldr_inst = last_load[x];
+                if (
+                    str_inst not NULL
+                    && ([str_inst->vreg] NULL or before str_inst)
+                ) {
+                    change inst to mov r, str_inst->vreg;
+                }
+                else if (
+                    ldr_inst not NULL
+                    && (last_write[ldr_inst->vreg] NULL or before ldr_inst)
+                    && (str_inst NULL or before ldr_inst)
+                ) {
+                    change inst to mov r, ldr_inst->vreg;
+                }
+                else {
+                    last_load[x] = inst;
+                }
+            }
+
+            if (inst is str r, x) {
+                last_store[x] = inst;
+            }
+
+            for any used reg {
+                if (last_write[reg] is not MOV) continue;
+                rhs = last_write[reg]->rhs;
+                if (last_write[rhs] NULL or before last_write[reg])
+                    replace used reg with rhs;
+            }
+
+            if (inst is MOV r, r) {
+                remove MOV;
+                continue;
+            }
+
+            if (inst has lhs reg) {
+                last_write[lhs] = inst;
+            }
+        }
+
+        /* Backward pass: handle scenarios 3, 4, 8. */
+        next_use = dummy live inst;
+        next_write;
+        next_load = dummy use inst;
+        pending_movs;
+
+        for (each inst backwards) {
+            if (inst defines reg lhs && reg dead after && inst has no side effect) {
+                remove inst;
+                continue;
+            }
+
+            if (inst is STR r, [x]) {
+                if (!next_load[x]) {
+                    remove inst;
+                    continue;
+                }
+                next_load[x] = NULL;
+            }
+
+            /* Note that, reg cannot have next def inst as MOV,
+            * because reg would've already been cleared out.
+            * Also, by design, any special effect dead inst
+            * would have assigned lhs of X0. */
+            if (inst has reg lhs) {
+                if (next_use[lhs] is MOV inst && that inst is in pending_movs) {
+                    Reg new_lhs = next_use[lhs]->lhs;
+                    next_use[lhs] = NULL;
+                    rewrite inst->lhs to new_lhs;
+                    remove MOV inst from pending_movs;
+                    remove MOV inst;
+                }
+
+                if (inst is LDR r, [x]) {
+                    next_load[x] = inst;
+                }
+
+                next_use[inst->lhs] = NULL;
+                next_write[inst->lhs] = inst;
+            }
+
+            if (inst is MOV r1, r0 && !next_use[r0]) {
+                add inst to pending_movs;
+            }
+
+            for (used reg) {
+                if (next_use[reg] is MOV inst) {
+                    remove MOV from pending MOV if exists;
+                }
+                if (next_write[reg] is MOV inst) {
+                    remove MOV from pending MOV if exists;
+                }
+                next_use[reg] = curr inst;
+            }
         }
     }
+
+    // TODO - free slots
 }
 
 void spilling(VarInfo *info, PQueue *worklist) {

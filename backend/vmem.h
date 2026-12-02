@@ -6,7 +6,6 @@
 #include "vreg.h"
 #include "aliasmap.h"
 
-/* TODO - need to add stack frame info? */
 typedef struct {
     uint8_t ind;  // Index of vmem in an instruction. Used for static execution profiling
 
@@ -18,21 +17,30 @@ typedef struct {
 
     union {
         struct {
-            VReg base;
-            VReg offset;
-        } reg;
+            VReg vreg;     // Virtual register.
+            Var var;       // Stack-allocated variable.
+        } base;
+
         struct {
-            VReg reg; // reg has size info
-            size_t offset;
-        } con;
-    } loc;
+            VReg vreg;     // Virtual register.
+            int constant;  // Integer constant.
+        } offset;
+    } aloc;                // Abstrack location.
+
+    union {
+        Reg base;
+        struct {
+            Reg reg;
+            int constant;
+        } offset;
+    } sloc;                // Physical stack location.
 
     /* The # of bytes loaded from or stored to this vmem. */
     uint8_t size;
 
     Inst *inst;
 
-    PointToSet pt_set;
+    PointToSet pt_set;  // TODO: include here?
 } VMem;
 
 #endif

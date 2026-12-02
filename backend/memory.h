@@ -11,7 +11,7 @@
 #ifndef H_MEMORY
 #define H_MEMORY
 
-#include "stdlib.h"
+#include "stdbool.h"
 
 typedef struct {
     enum { NO_VAL = 0, VAL, NAI, ALL_VAL } type;

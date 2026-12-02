@@ -40,5 +40,6 @@ typedef struct {
 } RegAllocContext;
 
 void allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDFAObject *objs);
+void post_alloc_peephole(Array *blocks, RegAllocContext *c);
 
 #endif

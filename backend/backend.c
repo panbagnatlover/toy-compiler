@@ -63,24 +63,19 @@ int backend(Context *c) {
     scheduling(blocks, true, objs);
 
     /* Register allocation. */
-    void allocation(blocks, block_weights, loop_c, objs);
+    allocation(blocks, block_weights, loop_c, objs);
 
-    /* Peephole optimization. */
-    // TODO
-
-    /* Run simplification after peephole. */
+    /* Run simplification after allocation. */
     simplifyCFG(entry);
     blocks = orderCFG(entry);
 
-    /* TODO: replace stack variables with offset locations.
-     * Keep a var -> offset dict, for every instruction,
-     * scan stack allocated vars, for each var, if no loc,
-     * assign to curr_offset, assign dict, increment
-     * curr_offset. Taken into account alignment and large
-     * offsets. This needs to happen before scheduling.
-     * TODO: ADR a, b -> change to ADD a, SP, #offset if b is offset.
-     * TODO: act as a legalizer. Take into account
-     * constant size limits. */
+    /* Peephole optimization. */
+    post_alloc_peephole(blocks, live_c);
+
+    /* Lower stack-allocated variables to
+     * stack locations and legalize constants
+     * in instructions. */
+    var2stack(blocks, c);
 
     /* 2nd round scheduling. */
     scheduling(blocks, false, NULL);
@@ -93,6 +88,23 @@ int backend(Context *c) {
 cleanup:
     return 1;
 }
+
+/* 
+ TODO for tmr:
+ 1. aliasmap bug.
+ *x = y -> if pt(x) MAY= pt(a, ALL_VAL) for any base a,
+ for all q in pt(a, i) for all i including ALL_VAL,
+ pt(q) MAY= pt(y) and val(q) MAY= val(y).
+ If pt(x) MAY= ALL_MEM, for all mem in the pool,
+ pt(mem) MAY= pt(y) and val(mem) MAY= val(y).
+ When creating new variables, set change flag to true.
+ Distinguish between MAY_ALL_MEM and MAY_ALL_ERR.
+ 2. Prologue and epilogue
+ 3. Selection alias proofs
+ 4. var only stack if b in a = &b
+ 5. Dominator tree, mem chain
+ 6. loop->blocks sorted or not
+*/
 
 /* 
 Assume mem2reg is run, so no *ERR, etc.

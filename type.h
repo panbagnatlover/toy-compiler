@@ -13,7 +13,8 @@ typedef enum {
 
 typedef struct {
     TypeID id;
-    int width;
+    uint8_t width;
+    uint8_t align;
     Type *elem;
 } Type;
 

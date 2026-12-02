@@ -11,11 +11,15 @@
  * [a] has pt set {a}, and [r] has pt set pt(a).
  * Treat x = a as LD r, [a].
  * 
- * TODO: need proof for alias func based on how analysis is done.
- * Proof1: if VMem overlaps, their pt_set overlaps.
- * Proof2: if 2 mems have diff base, they do not alias. */
+ * By construction, two mems can only alias if they share
+ * the same base location, or if they point to the same
+ * base location. E.g., LDR r, [a, #1] and LDR r, [a, #2]
+ * can overstep on each other depending on the size of
+ * the moved object. If r1, r2 represent vregs, and
+ * pt(r1) = {(a, #1)} and pt(r2) = {(a, #2)}, then
+ * LDR r, [r1] and LDR r, [r2] can also overstep on
+ * each other. */
 
-#include "array.h"
 #include "arena.h"
 #include "block.h"
 #include "memory.h"
@@ -27,6 +31,7 @@
 #include "rule.h"
 #include "dominator.h"
 #include "aliasmap.h"
+#include "selection.h"
 
 #define MAX_PROCESS_COUNT 5
 
@@ -191,8 +196,11 @@ Array *selection(Array *blocks, Context *c) {
 }
 
 /* Macro expansion. */
-/* TODO: pass down alias info. See brain dump after this. */
-MInst *lower(Instruction *instruction) {
+/* TODO: pass down alias info. See brain dump after this.
+ * TODO: keep LDR, STR simple, with bool signed and
+ * uint8_t width. Adjust LDR and STR instructions
+ * during final emission. */
+Inst *lower(Inst *instruction) {
     switch (instruction->type) {
 
         case COPY:

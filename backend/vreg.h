@@ -53,6 +53,7 @@ typedef enum {
     REG_SP,
     REG_FP,
     REG_X1,
+    REG_X16,  // Scratch register
     SPILLED
 } Reg;
 
@@ -68,5 +69,6 @@ typedef struct {
 /* Create use def chain between a and b, where a is a def of b. */
 void create_use_def_chain(VReg *a, VReg *b);
 bool is_def_of(VReg *a, VReg *b);  // Returns true if a defines b
+uint8_t get_reg_size(Reg r);
 
 #endif
