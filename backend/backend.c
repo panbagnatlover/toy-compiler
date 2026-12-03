@@ -91,6 +91,7 @@ cleanup:
 
 /* 
  TODO for tmr:
+ 1. follow up - SArray insertion and removal O(n)
  2. Prologue and epilogue
  4. var only stack if b in a = &b
  5. Dominator tree, mem chain

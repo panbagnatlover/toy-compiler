@@ -14,12 +14,12 @@
 #include "stdbool.h"
 
 typedef struct {
-    enum { NO_VAL = 0, VAL, NAI, ALL_VAL } type;
+    enum { VAL = 0, NAI, ALL_VAL } type;
     size_t value;
 } Val;
 
 typedef struct {
-    enum { NO_MEM = 0, MEM, ERR_MEM, ALL_MEM } type;
+    enum { MEM = 0, ERR_MEM, ALL_MEM } type;
     Var *base; // If NULL, NULL.
     Val offset;
 } Memory;

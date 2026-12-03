@@ -38,6 +38,7 @@ typedef struct {
     bool nai;
     union {
         bool all;
+        Val val;
         Array vals;  // Capped to VAL_K_THRES
     } vals;
 } ValSet;
