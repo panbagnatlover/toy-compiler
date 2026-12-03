@@ -25,7 +25,7 @@ typedef struct {
 } Array;
 
 /* APIs */
-
+void init_array(size_t elem_size, size_t init_size, Array *array);  // TODO - err code
 Array *array(size_t elem_size, FreeArrayObjFunc func);
 ErrCode push_array(void *item, Array *array);
 ErrCode pop_array(Array *array);

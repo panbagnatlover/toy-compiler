@@ -35,6 +35,7 @@ typedef struct {
 } ArenaRef;
 
 /* APIs */
+void init_arena(size_t elem_width, size_t block_size, Arena *arena);  // TODO - err code
 Arena *arena(size_t elem_width, size_t block_size, FreeArenaBlockFunc func);
 ArenaRef push_arena(void *item, size_t units, Arena *a);
 void free_arena(Arena *a);

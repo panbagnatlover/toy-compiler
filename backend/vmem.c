@@ -1,3 +1,5 @@
+#include "stdbool.h"
+#include "vmem.h"
 
 bool interval_overlap(int offset_a, int size_a, int offset_b, int size_b) {
     int l_offset, r_offset;
@@ -17,19 +19,14 @@ bool interval_overlap(int offset_a, int size_a, int offset_b, int size_b) {
     return l_offset + l_size > r_offset && l_offset < r_offset + r_size;
 }
 
-/* Given two VMems and the number of bytes written
- * at these locations, return MUST_ALIAS, MAY_ALIAS,
- or NO_ALIAS.
- * Note: if VMems are [base, #1], [base, #2], etc., 
- * by our analysis framework, if base, #1 and base, #2
- * overlap, their pt sets overlap. Converse is not true.
- * Need proof. */
+/* Given two VMems, return MUST_ALIAS, MAY_ALIAS,
+ * or NO_ALIAS. */
 AliasType alias(VMem *a, VMem *b) {
     PointToSet a_pt = a->pt_set;
     PointToSet b_pt = b->pt_set;
 
     /* If either none, raise error. */
-    /* If both must:and share base, and overlap, MUST. */
+    /* If both must and share base, and overlap, MUST. */
     /* If either may, and share base, and overlap, MAY. */
 
     /* If either a or b have NO MEM, raise error. */

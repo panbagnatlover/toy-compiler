@@ -1,11 +1,13 @@
 #ifndef H_ALIASMAP
 #define H_ALIASMAP
 
+#include "array.h"
 #include "arena.h"
+#include "sarray.h"
 #include "memory.h"
 #include "var.h"
 
-#define VAL_K_THRES 12
+#define VAL_K_THRES 10
 #define MEM_K_THRES 10
 
 typedef enum {
@@ -33,25 +35,37 @@ typedef enum {
 
 typedef struct {
     ValType val_type;
-    Array *val_set;  // Capped array of vals, 0 = NAI, 1 = ALL_VAL, 2-11 = other ints
+    bool nai;
+    union {
+        bool all;
+        Array vals;  // Capped to VAL_K_THRES
+    } vals;
 } ValSet;
 
 typedef struct {
     PTType pt_type;
-    void *pt_set;  // Capped array of mem state objs, sorted by base, or a single pointer
+    bool err;
+    bool all;
+    union {
+        MemStateObj *obj;
+        SArray objs;
+    } mems;
 } PointToSet;
 
 typedef struct {
+    size_t ind;  // Arena ind.
     Memory mem;
     PointToSet pt_set;
     ValSet val_set;
 } MemStateObj;
 
 typedef struct {
-    Arena *objs;
-    /* TODO: some kind of data structure allowing for
-     * sorted memory state object pointers. */
-    Array *map;
+    Arena objs;
+    /* Array of arrays of MemStateObj *. The outer array
+     * is fixed to the size of the var arena. Each inner
+     * array represents MemStateObj *'s with the same
+     * var base. */
+    Array map;
 } AliasState;
 
 MemStateObj *get_mem(Var *var, Val offset, AliasState *state);

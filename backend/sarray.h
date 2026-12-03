@@ -2,8 +2,6 @@
 #ifndef H_SARRAY
 #define H_SARRAY
 
-#include <stdlib.h>
-
 typedef void (*SortFunc)(void *arr);
 
 typedef struct {
@@ -11,5 +9,7 @@ typedef struct {
     size_t size;
     SortFunc sort_func;
 } SArray;
+
+void insert_sarray(void *obj, SArray *array);
 
 #endif

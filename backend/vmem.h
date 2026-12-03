@@ -43,4 +43,6 @@ typedef struct {
     PointToSet pt_set;  // TODO: include here?
 } VMem;
 
+AliasType alias(VMem *a, VMem *b);
+
 #endif
