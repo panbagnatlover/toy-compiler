@@ -4,6 +4,7 @@
 #include "array.h"
 #include "arena.h"
 #include "sarray.h"
+#include "dfa.h"
 #include "memory.h"
 #include "var.h"
 

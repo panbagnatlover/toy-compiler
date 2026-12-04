@@ -566,6 +566,34 @@ bool tf_addr(Inst *inst, AliasState *state) {
     return changed;
 }
 
+/* Helper function to lower MUST relationships to
+ * MAY relationships. */
+bool _must_to_may(MemStateObj *l) {
+    bool changed = false;
+    if (l->pt_set.pt_type == MUST_MEM) {
+        changed = true;
+        l->pt_set.pt_type = MAY_MEM;
+        if (!l->pt_set.err) {
+            MemStateObj *obj = l->pt_set.mems.obj;
+            init_array(sizeof(MemStateObj *), DEFAULT_ARRAY_SIZE, &l->pt_set.mems.objs);
+            push_array(&obj, &l->pt_set.mems.objs);
+        }
+    }
+    if (l->val_set.val_type == MUST_VAL) {
+        changed = true;
+        l->val_set.val_type = MAY_VAL;
+        Val v = l->val_set.vals.val;
+        init_array(sizeof(Val), VAL_K_THRES, &l->val_set.vals.vals);
+        push_array(&v, &l->val_set.vals.vals);
+    }
+    if (l->val_set.val_type == MUST_NAI) {
+        changed = true;
+        l->val_set.val_type = MAY_NAI;
+        init_array(sizeof(Val), VAL_K_THRES, &l->val_set.vals.vals);
+    }
+    return changed;
+}
+
 /* Transfer function for x = *y:
  * If pt(y) MUST= q, pt(q) MUST= p, pt(x) = pt(x) meet MUST {p}.
  * If pt(y) MAY= q, pt(q) MUST= p, pt(x) = pt(x) meet MAY {p}.
@@ -590,6 +618,10 @@ bool tf_rhs_deref(Inst *inst, AliasState *state) {
         changed = true;
         r = create_mem(rhs.var, offset, state);
     }
+
+    /* If rhs pt set has not been processed yet,
+     * leave lhs unchanged. */
+    if (r->pt_set.pt_type == NO_MEM) return false;
 
     if (r->pt_set.pt_type == MUST_MEM) {
         MemStateObj *q;
@@ -617,39 +649,18 @@ bool tf_rhs_deref(Inst *inst, AliasState *state) {
          * only, and pt(obj) has a MUST relationship,
          * pt(lhs) U pt(obj) may have a MUST relationship.
          * In this case, lower the MUST to MAY. */
-        if (l->pt_set.pt_type == MUST_MEM) {
-            changed = true;
-            l->pt_set.pt_type = MAY_MEM;
-            if (!l->pt_set.err) {
-                MemStateObj *obj = l->pt_set.mems.obj;
-                init_array(sizeof(MemStateObj *), DEFAULT_ARRAY_SIZE, &l->pt_set.mems.objs);
-                push_array(&obj, &l->pt_set.mems.objs);
-            }
-        }
-        if (l->val_set.val_type == MUST_VAL) {
-            changed = true;
-            l->val_set.val_type = MAY_VAL;
-            Val v = l->val_set.vals.val;
-            init_array(sizeof(Val), VAL_K_THRES, &l->val_set.vals.vals);
-            push_array(&v, &l->val_set.vals.vals);
-        }
-        if (l->val_set.val_type == MUST_NAI) {
-            changed = true;
-            l->val_set.val_type = MAY_NAI;
-            init_array(sizeof(Val), VAL_K_THRES, &l->val_set.vals.vals);
-        }
+        changed = changed || _must_to_may(l);
     }
 
     return changed;
 }
 
-// TODO: start here
 bool _tf_lhs_deref_helper(MemStateObj *q, MemStateObj *r, AliasState *state) {
     bool changed = meet_pt_set(q, r, state);
     changed = changed || meet_val_set(q, r, state);
 
     /* Lower all MUST relationships to MAY
-        * relationships. */
+     * relationships. */
     if (q->pt_set.pt_type == MUST_MEM) {
         changed = true;
         q->pt_set.pt_type = MAY_MEM;
@@ -676,7 +687,7 @@ bool tf_lhs_deref(Inst *inst, AliasState *state) {
     Operand rhs = inst->rhs;
 
     /* Get LHS's memory object. */
-    Val offset; offset.type = VAL; offset.value = 0;
+    Val offset = { VAL, 0 };
     MemStateObj *l = get_mem(lhs.var, offset, state);
     if (!l) {
         changed = true;
@@ -690,20 +701,32 @@ bool tf_lhs_deref(Inst *inst, AliasState *state) {
         r = create_mem(rhs.var, offset, state);
     }
 
+    /* If lhs pt set has not been processed yet,
+     * leave unchanged. */
+    if (l->pt_set.pt_type == NO_MEM) return false;
+
     if (l->pt_set.pt_type == MUST_MEM) {
-        MemStateObj *q = (MemStateObj *) l->pt_set.obj;
+        if (l->pt_set.err) return false;
+        MemStateObj *q = (MemStateObj *) l->pt_set.mems.obj;
         changed = changed || meet_pt_set(q, r, state);
         changed = changed || val_pt_set(q, r, state);
     }
-    /* If pt(x) = ALL_MEM, pt(q) = pt(q) meet MAY pt(y) for
-     * all mem state objs q. Same for val(q). */
+    /* If pt(x) = ALL_MEM, pt(obj) = pt(obj) meet MAY pt(y) for
+     * all existing mem state objs. Same for val(q). */
     else if (l->pt_set.pt_type == MAY_ALL_MEM) {
         for (all mem state objs q in arena) {
-            changed = changed || _tf_lhs_deref_helper(q, r, state);
+            changed = changed || meet_pt_set(q, r, state);
+            changed = changed || meet_val_set(q, r, state);
+            /* if pt(lhs) has a MAY relationship to one obj
+             * only, and pt(obj) has a MUST relationship,
+             * and pt(rhs) has a MUST relationship,
+             * pt(obj) U pt(rhs) may have a MUST relationship.
+             * In this case, lower the MUST to MAY. */
+            changed = changed || _must_to_may(q);
         }
     }
     else {
-        Array *pt_set = &l->pt_set.objs;
+        Array *pt_set = &l->pt_set.mems.objs;
         MemStateObj **arr = (MemStateObj **) pt_set->arr;
 
         uint8_t base_count = 0;
@@ -719,15 +742,20 @@ bool tf_lhs_deref(Inst *inst, AliasState *state) {
                 base_count++;
                 continue;
             }
-            changed = changed || _tf_lhs_deref_helper(arr[i], r, state);
+            changed = changed || meet_pt_set(arr[i], r, state);
+            changed = changed || meet_val_set(arr[i], r, state);
+            changed = changed || _must_to_may(arr[i]);
         }
         /* Process marked mem state objs. */
         Array *map = (Array *) state->map.arr;
         for (int i = 0; i < base_count; i++) {
             Array *base_array = &map[bases[i]->ind];
-            MemStateObj **base_objs = (MemStateObj **) base_array->arr;
+            MemStateObj **arr = (MemStateObj **) base_array->arr;
+
             for (int j = 0; j < base_array->size; j++) {
-                changed = changed || _tf_lhs_deref_helper(base_objs[j], r, state);
+                changed = changed || meet_pt_set(arr[i], r, state);
+                changed = changed || meet_val_set(arr[i], r, state);
+                changed = changed || _must_to_may(arr[i]);
             }
         }
     }
@@ -735,141 +763,203 @@ bool tf_lhs_deref(Inst *inst, AliasState *state) {
     return changed;
 }
 
-/* Assumes a is a mem and b is an offset. */
-PointToSet _op_mem(PointToSet a, ValSet b, Op op, bool *changed, AliasState *state) {
-    PointToSet ret;
-
-    if (a.pt_type == NO_MEM || b.val_type == NO_VAL) {
-        ret.pt_type = NO_MEM;
-        ret.pt_set = NULL;
+/* Helper function to create a new pt set from Memory op Value. */
+void _op_mem(
+    PointToSet *a,
+    ValSet *b,
+    Op op,
+    PointToSet *ret,
+    bool *changed,
+    AliasState *state
+) {
+    if (a->pt_type == NO_MEM || b->val_type == NO_VAL) {
+        ret->pt_type = NO_MEM;
+        ret->all = false;
+        ret->err = false;
     }
     else if (
-        (a.pt_type == MUST_MEM && contains err) || b.val_type == MUST_NAI
+        (a->pt_type == MUST_MEM && a->err)
+        || b->val_type == MUST_NAI
     ) {
-        ret.pt_type = MUST_MEM;
-        ret.pt_set = array with err;
+        ret->pt_type = MUST_MEM;
+        ret->err = true;
+        ret->all = false;
     }
-    else if (a.pt_type == MAY_ALL_MEM) {
-        ret.pt_type = MAY_ALL_MEM;
-        ret.pt_set = a.pt_set;
-        return ret;
+    else if (a->pt_type == MAY_ALL_MEM) {
+        ret->pt_type = MAY_ALL_MEM;
+        ret->err = true;
+        ret->all = true;
     }
-    else if (a.pt_type == MUST_MEM) {
-        MemStateObj *obj = first obj from a.pt_set;
+    else if (a->pt_type == MUST_MEM) {
+        MemStateObj *obj = a->mems.obj;
 
-        if (b.val_type == MUST_VAL) {
-            ret.pt_type = MUST_MEM;
+        if (b->val_type == MUST_VAL) {
+            ret->pt_type = MUST_MEM;
 
-            Val offset = obj->mem.offset op first val from b.val_set;
+            Val offset = { VAL, obj->mem.offset op b->vals.val };
             MemStateObj *new = get_mem(obj->mem.base, offset, state);
             if (!new) {
                 *changed = true;
                 new = create_mem(obj->mem.base, offset, state);
             }
 
-            ret.pt_set = array with new;
+            ret->err = false;
+            ret->all = false;
+            ret->mems.obj = new;
         }
         else {
-            ret.pt_type = MAY_MEM;
-            ret.pt_set = array(sizeof(MemStateObj *), i);
+            ret->pt_type = MAY_MEM;
+            init_sarray(sizeof(MemStateObj *), DEFAULT_ARRAY_SIZE, &ret->mems.objs);
 
-            Array *val_set = b.val_set;
-            Val *arr = (Val *) val_set->arr;
-            for (int i = 0; i < val_set->size; i++) {
-                if (arr[i].type == NAI) {
-                    MemStateObj *err = get_err_mem(state);
-                    insert_pt_set(&ret, err);
-                }
-                else if (arr[i].type == ALL_VAL) {
-                    Val offset = arr[i];
-                    MemStateObj *new = get_mem(obj->mem.base, offset, state);
-                    if (!new) {
-                        *changed = true;
-                        new = create_mem(obj->mem.base, offset, state);
-                    }
-                    insert_pt_set(&ret, new);
-                }
-                else if (arr[i].type == VAL) {
-                    Val offset = obj->mem.offset op arr[i];
-                    MemStateObj *new = get_mem(obj->mem.base, offset, state);
-                    if (!new) {
-                        *changed = true;
-                        new = create_mem(obj->mem.base, offset, state);
-                    }
-                    insert_pt_set(&ret, new);
-                }
-            }
-        }
-    }
-    else {
-        ret.pt_type = MAY_MEM;
-        ret.pt_set = array(sizeof(MemStateObj *), i);
+            /* Memory op NAI -> ERR. */
+            if (b->nai) ret->err = true;
 
-        Array *pt_set = a.pt_set;
-        MemStateObj **mem_arr = (MemStateObj **) pt_set->arr;
-
-        Array *val_set = b.val_set;
-        Val *val_arr = (Val *) val_set->arr;
-
-        if (err in mem_arr || NAI in val_arr) {
-            MemStateObj *err = get_err_mem(state);
-            insert_pt_set(&ret, err);
-        }
-
-        for (obj in mem_arr other than err) {
-            for (val in val_arr other than NAI) {
-                Val offset = obj->mem.offset op val;
+            /* Memory op ALL_VAL -> (base, ALL_VAL). */
+            if (b->val_type == MAY_ALL_VAL || b->val_type == MAY_ALL_NAI) {
+                Val offset = { ALL_VAL, 0 };
                 MemStateObj *new = get_mem(obj->mem.base, offset, state);
                 if (!new) {
                     *changed = true;
                     new = create_mem(obj->mem.base, offset, state);
                 }
-                insert_pt_set(&ret, new);
+                _insert_pt_set(ret, new, state);
+                return;
+            }
+
+            Array *val_set = &b->vals.vals;
+            Val *arr = (Val *) val_set->arr;
+
+            for (int i = 0; i < val_set->size; i++) {
+                Val offset = { VAL, obj->mem.offset op arr[i].value };
+                MemStateObj *new = get_mem(obj->mem.base, offset, state);
+                if (!new) {
+                    *changed = true;
+                    new = create_mem(obj->mem.base, offset, state);
+                }
+                _insert_pt_set(ret, new, state);
             }
         }
     }
-    return ret;
+    else {
+        ret->pt_type = MAY_MEM;
+        init_sarray(sizeof(MemStateObj *), DEFAULT_ARRAY_SIZE, &ret->mems.objs);
+
+        /* ERR op val -> ERR. Memory op NAI -> ERR. */
+        if (a->err || b->nai) ret->err = true;
+
+        Array *pt_set = &a->mems.objs;
+        MemStateObj **mem_arr = (MemStateObj **) pt_set->arr;
+
+        if (b->val_type == MUST_VAL) {
+            Val v = b->vals.val;
+            for (int i = 0; i < pt_set->size; i++) {
+                Val offset = { VAL, mem_arr[i]->mem.offset op v };
+                MemStateObj *new = get_mem(mem_arr[i]->mem.base, offset, state);
+                if (!new) {
+                    *changed = true;
+                    new = create_mem(mem_arr[i]->mem.base, offset, state);
+                }
+                _insert_pt_set(ret, new, state);
+            }
+            return;
+        }
+
+        Array *val_set = &b->vals.vals;
+        Val *val_arr = (Val *) val_set->arr;
+
+        for (int i = 0; i < pt_set->size; i++) {
+            for (int j = 0; j < val_set->size; j++) {
+                Val v = val_arr[j];
+                Val offset = { VAL, mem_arr[i]->mem.offset op v };
+                MemStateObj *new = get_mem(mem_arr[i]->mem.base, offset, state);
+                if (!new) {
+                    *changed = true;
+                    new = create_mem(mem_arr[i]->mem.base, offset, state);
+                }
+                _insert_pt_set(ret, new, state);
+            }
+        }
+    }
 }
 
-ValSet _op_val(ValSet a, ValSet b, Op op) {
-    if (a.val_type == NO_VAL || b.val_type == NO_VAL) return a;
-    else if (a.val_type == MUST_NAI) return a;
-    else if (b.val_type == MUST_NAI) return b;
-    else if (a.val_type == MAY_ALL_NAI) return a;
-    else if (b.val_type == MAY_ALL_NAI) return b;
-
-    ValSet v;
-
-    if (a.val_type == MUST_VAL) {
-        v.val_type = b.val_type;
-        if (NAI in b vals) add NAI to v.val_set;
-        if (ALL_VAL in b vals) add ALL_VAL to v.val_set;
-        for (val other than NAI and ALL_VAL in b vals) {
-            insert_val_set(&v, a_val op val);
+void _op_val(ValSet *a, ValSet *b, Op op, ValSet *ret) {
+    if (a->val_type == NO_VAL || b->val_type == NO_VAL) {
+        ret->val_type = NO_VAL;
+        ret->nai = false;
+        return;
+    }
+    else if (a->val_type == MUST_NAI || b->val_type == MUST_NAI) {
+        ret->val_type = MUST_NAI;
+        ret->nai = true;
+        return;
+    }
+    else if (a->val_type == MAY_ALL_NAI || b->val_type == MAY_ALL_NAI) {
+        ret->val_type = MAY_ALL_NAI;
+        ret->nai = true;
+        ret->vals.all = true;
+        return;
+    }
+    else if (a->val_type == MAY_ALL_VAL || b->val_type == MAY_ALL_VAL) {
+        if (a->nai || b->nai) {
+            ret->val_type = MAY_ALL_NAI;
+            ret->nai = true;
+            ret->vals.all = true;
         }
-        return v;
+        else {
+            ret->val_type = MAY_ALL_VAL;
+            ret->nai = false;
+            ret->vals.all = true;
+        }
+        return;
     }
-    else if (a_val or b_val = NAI && a_val or b_val == ALL_VAL) {
-        v.val_type = MAY_ALL_NAI;
-        v.val_set = array with NAI and ALL_VAL;
-        return v;
-    } 
-    else if (a_val or b_val == ALL_VAL) {
-        v.val_type = MAY_ALL_VAL;
-        v.val_set = array with ALL_VAL;
-        return v;
-    }
-    else if (a_val or b_val = NAI) {
-        v.val_type = MAY_NAI;
-        v.val_set = array with NAI;
+    else if (a->val_type == MUST_VAL && b->val_type == MUST_VAL) {
+        ret->val_type = MUST_VAL;
+        ret->nai = false;
+        Val v1 = a->vals.val;
+        Val v2 = b->vals.val;
+        ret->vals.val = v1.value op v2.value;
+        return;
     }
 
-    for (a_val in a vals other than NAI, ALL_VAL) {
-        for (b_val in b vals other than NAI, ALL_VAL) {
-            insert_val_set(&v, a_val op b_val);
+    /* Val op NAI -> NAI. */
+    if (a->nai || b->nai) {
+        ret->nai = true;
+        ret->val_type = MAY_NAI;
+    }
+    else ret->val_type = MAY_VAL;
+
+    init_sarray(sizeof(Val), VAL_K_THRES, &ret->vals.vals);
+
+    if (a->val_type == MUST_VAL) {
+        Val v = a->vals.val;
+        Array *vals = &b->vals.vals;
+        Val *arr = (Val *) vals->arr;
+        for (int i = 0; i < vals->size; i++) {
+            Val value = { VAL, arr[i].value op v };
+            _insert_val_set(ret, value);
         }
     }
-    return v;
+    else if (b->val_type == MUST_VAL) {
+        Val v = b->vals.val;
+        Array *vals = &a->vals.vals;
+        Val *arr = (Val *) vals->arr;
+        for (int i = 0; i < vals->size; i++) {
+            Val value = { VAL, arr[i].value op v };
+            _insert_val_set(ret, value);
+        }
+    }
+    else {
+        Array *a_vals = &a->vals.vals;
+        Array *a_arr = (Val *) a_vals->arr;
+        Array *b_vals = &b->vals.vals;
+        Array *b_arr = (Val *) b_vals->arr;
+        for (int i = 0; i < a_vals->size; i++) {
+            for (int j = 0; j < b_vals->size; j++) {
+                Val value = { VAL, a_arr[i].value op b_arr[j].value };
+                _insert_val_set(ret, value);
+            }
+        }
+    }
 }
 
 /* Transfer function for x = y op z:
@@ -878,16 +968,16 @@ ValSet _op_val(ValSet a, ValSet b, Op op) {
  * and both are int types. Note that since y, z represent
  * operands, y or z must have mem type, or both have
  * non-mem types. */
-// TODO: be careful with temp array creation.
 bool tf_arith(Inst *inst, AliasState *state) {
     bool changed = false;
 
     Operand lhs = inst->lhs;
     Operand rhs1 = inst->rhs1;
     Operand rhs2 = inst->rhs2;
+    Op op = inst->op;
 
     /* Get LHS's memory object. */
-    Val offset; offset.type = VAL; offset.value = 0;
+    Val offset = { VAL, 0 };
     MemStateObj *l = get_mem(lhs.var, offset, state);
     if (!l) {
         changed = true;
@@ -895,19 +985,24 @@ bool tf_arith(Inst *inst, AliasState *state) {
     }
 
     MemStateObj t;
+    t.pt_set.pt_type = NO_MEM;
+    t.val_set.val_type = NO_VAL;
 
     /* If both rhs operands are constants... */
     if (rhs1.type == CONST && rhs2.type == CONST) {
         t.pt_set.pt_type = MUST_MEM;
-        t.pt_set.pt_set = get_err_mem(state);
+        t.pt_set.err = true;
+        t.pt_set.all = false;
 
         if (rhs1.constant.type == INT && rhs2.constant.type == INT) {
             t.val_set.val_type = MUST_VAL;
-            t.val_set.val_set = array containing rhs1.constant.value + rh2.constant.value;
+            t.val_set.nai = false;
+            Val val = { VAL, rhs1.constant.value op rhs2.constant.value };
+            t.val_set.vals.val = val;
         }
         else {
             t.val_set.val_type = MUST_NAI;
-            t.val_set.val_set = array containing NAI;
+            t.val_set.nai = true;
         }
     }
     /* If either rhs operand is a constant... */
@@ -915,130 +1010,97 @@ bool tf_arith(Inst *inst, AliasState *state) {
         Operand c = rhs1.type == CONST ? rhs1 : rhs2;
         Operand v = rhs1.type == CONST ? rhs2 : rhs1;
 
-        /* If the other rhs operand is an int variable... */
-        if (v.var->type == INT) {
-            t.pt_set.pt_type = MUST_MEM;
-            t.pt_set.pt_set = get_err_mem(state);
-
-            if (c.constant.type == INT) {
-                t.val_set.val_type = MUST_VAL;
-                t.val_set.val_set = array containing c.constant.value + v.var.value;
-            }
-            else {
-                t.val_set.val_type = MUST_NAI;
-                t.val_set.val_set = array containing NAI;
-            }
-        }
-        /* If the other rhs operand is a mem variable... */
-        else if (v.var->type == MEM) {
-            ValSet val_set;
-
-            if (rhs1.constant.type != INT) {
-                val_set.val_type = MUST_NAI;
-                val_set.val_set = array with err;
-            }
-            else {
-                val_set.val_type = MUST_VAL;
-                val_set.val_set = array with c.constant.value;
-            }
-
-            MemStateObj *r = get_mem(v.var, offset, state);
-            if (!r) {
-                changed = true;
-                r = create_mem(v.var, offset, state);
-            }
-
-            t.pt_set = _op_mem(r->pt_set, val_set, op, &changed, state);
-            t.val_set = _op_val(r->val_set, val_set, op);
-        }
-        /* Otherwise, error. */
-        else {
-            t.pt_set.pt_type = MUST_MEM;
-            t.pt_set.pt_set = get_err_mem(state);
+        if (c.constant.type != INT) {
             t.val_set.val_type = MUST_NAI;
-            t.val_set.val_set = array with NAI;
+            t.val_set.nai = true;
+        }
+        else {
+            MemStateObj *obj = get_mem(v.var, offset, state);
+            if (!obj) {
+                obj = create_mem(v.var, offset, state);
+                changed = true;
+            }
+
+            /* Create a tmp val set based on the constant's value. */
+            ValSet c_set;
+            c_set.val_type = MUST_VAL;
+            c_set.nai = false;
+            Val c_val = { VAL, c.constant.value };
+            c_set.vals.val = c_val;
+
+            _op_mem(&obj->pt_set, &c_set, op, &t.pt_set, &changed, state);
+            _op_val(&obj->val_set, &c_set, op, &t.val_set);
         }
     }
     /* Else if both rhs vars are variables... */
     else {
-        /* If both have int type... */
-        if (rhs1.var->type == INT && rhs2.var->type == INT) {
-            t.pt_set.pt_type = MUST_MEM;
-            t.pt_set.pt_set = get_err_mem(state);
-
-            MemStateObj *r1 = get_mem(rhs1.var, offset, state);
-            if (!r1) {
-                changed = true;
-                r1 = create_mem(rhs1.var, offset, state);
-            }
-
-            MemStateObj *r2 = get_mem(rhs2.var, offset, state);
-            if (!r2) {
-                changed = true;
-                r2 = create_mem(rhs2.var, offset, state);
-            }
-
-            t.val_set = _op_val(r1->val_set, r2->val_set, op);
+        // TODO: in frontend, if mem op int, mem must be the
+        // first operand. Disallow mem op mem.
+        /* Since memory and memory operations are untyped
+         * in our construction, the following scenario can
+         * technically happen:
+         * int b; int c;
+         * a = b + c;
+         * p = &b;
+         * *p = &x;
+         * In this case, we write the address of x to
+         * b's location. In our framing, pt(mem(b)) = {x}
+         * despite b having type int. However, we do
+         * prevent c from operating like a pointer in
+         * a = b + c. Should c = &x occur, we still
+         * treat c as a non-memory operand. */
+        MemStateObj *r1 = get_mem(rhs1.var, offset, state);
+        if (!r1) {
+            r1 = create_mem(rhs1.var, offset, state);
+            changed = true;
         }
-        /* If one has int type... */
-        else if (rhs1.var->type == INT || rhs2.var->type == INT) {
-            Operand v = rhs1.var->type == INT ? rhs1 : rhs2;
-            Operand m = rhs1.var->type == INT ? rhs2 : rhs1;
 
-            MemStateObj *v_obj = get_mem(v.var, offset, state);
-            if (!v_obj) {
-                changed = true;
-                v_obj = create_mem(v.var, offset, state);
-            }
-
-            MemStateObj *m_obj = get_mem(m.var, offset, state);
-            if (!m_obj) {
-                changed = true;
-                m_obj = create_mem(m.var, offset, state);
-            }
-
-            t.pt_set = _op_mem(m_obj->pt_set, v_obj->val_set, op, &changed, state);
-            t.val_set = _op_val(m_obj->val_set, v_obj->val_set, op);
+        MemStateObj *r2 = get_mem(rhs2.var, offset, state);
+        if (!r2) {
+            r2 = create_mem(rhs2.var, offset, state);
+            changed = true;
         }
-        /* Otherwise, error. */
-        else {
-            t.pt_set.pt_type = MUST_MEM;
-            t.pt_set.pt_set = get_err_mem(state);
-            t.val_set.val_type = MUST_NAI;
-            t.val_set.val_set = array with NAI;
-        }
+
+        _op_mem(&r1->pt_set, &r2->val_set, op, &t.pt_set, &changed, state);
+        _op_val(&r1->val_set, &r2->val_set, op, &t.val_set);
     }
 
     changed = changed || meet_pt_set(l, &t, state);
     changed = changed || meet_val_set(l, &t, state);
 
+    /* Free tmp arrays if t has MAY relationships. */
+    if (t.pt_set.pt_type == MAY_MEM) {
+        free(t.pt_set.mems.objs.arr);
+    }
+    if (t.val_set.val_type == MAY_NAI || t.val_set.val_type == MAY_VAL) {
+        free(&t.val_set.vals.vals);
+    }
+
     return changed;
 }
 
-/* TODO: for each tf, set pointer from operand to
- * corresponding mem object. needed for live mem analysis. */
-bool tf(void *b, void *s) {
-    Block *block = (Block *) b;
-    AliasState *state = (AliasState *) s;
+bool tf(Block *block, void *state) {
+    Block *b = (Block *) block;
+    AliasState *s = (AliasState *) state;
 
     bool changed = false;
 
-    for (inst in block->insts) {
+    for (inst in b->insts) {
         switch (inst->type) {
             case INST_COPY:
-                changed = changed || tf_copy(inst, state);
+                changed = changed || tf_copy(inst, s);
                 break;
             case INST_ADDR:
-                changed = changed || tf_addr(inst, state);
+                changed = changed || tf_addr(inst, s);
                 break;
             case INST_RHS_DEREF:
-                changed = changed || tf_rhs_deref(inst, state);
+                changed = changed || tf_rhs_deref(inst, s);
                 break;
             case INST_LHS_DEREF:
-                changed = changed || tf_lhs_deref(inst, state);
+                changed = changed || tf_lhs_deref(inst, s);
                 break;
             case INST_ARITH:
-                changed = changed || tf_arith(inst, state);
+                changed = changed || tf_arith(inst, s);
                 break;
             // TODO: other inst types
             default:

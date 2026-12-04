@@ -75,7 +75,7 @@ Array *dfa_forward_default(
 }
 
 /* Generic DFA framework. */
-State *dfa_generic(
+void *dfa_generic(
     Array *blocks,
     DFAStateInitFunc init,
     StateFunc f

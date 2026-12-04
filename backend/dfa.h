@@ -2,6 +2,7 @@
  * TODO: for ReachingDefContext, etc., add ones and zeros to context.
  */
 #include "stdbool.h"
+#include "array.h"
 #include "block.h"
 #include "bitarray.h"
 
@@ -38,4 +39,10 @@ Array *dfa_backward_default(
     DFAObjContextInitFunc state_init,
     MeetFunc meet,
     TransferFunc tf
+);
+
+void *dfa_generic(
+    Array *blocks,
+    DFAStateInitFunc init,
+    StateFunc f
 );
