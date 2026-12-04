@@ -21,6 +21,10 @@ bool interval_overlap(int offset_a, int size_a, int offset_b, int size_b) {
 
 /* Given two VMems, return MUST_ALIAS, MAY_ALIAS,
  * or NO_ALIAS. */
+// TODO: if var type, compare var.location.
+// if aloc type: if base is var, compare base and offset.
+// if base is vreg, compare pt sets.
+// no need to compare sloc type.
 AliasType alias(VMem *a, VMem *b) {
     PointToSet a_pt = a->pt_set;
     PointToSet b_pt = b->pt_set;

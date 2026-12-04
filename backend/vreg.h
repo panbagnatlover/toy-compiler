@@ -30,23 +30,8 @@
 #ifndef H_VREG
 #define H_VREG
 
-#include "dll.h"
 #include "inst.h"
 #include "var.h"
-
-typedef struct {
-    DLLElem *next;
-    DLLElem *prev;
-    VReg *vreg;
-    Use *use;
-} Def;
-
-typedef struct {
-    DLLElem *next;
-    DLLElem *prev;
-    VReg *vreg;
-    Def *def;
-} Use;
 
 typedef enum {
     REG_NA = 0,
@@ -60,9 +45,7 @@ typedef enum {
 typedef struct {
     uint8_t ind;  // Index of a vreg in an instruction. Used for profiling
     Var *var;
-    DLL defs;
-    DLL uses;
-    Reg reg;  // Physical register.
+    Reg reg;  // Assigned physical register.
     Inst *inst;
 } VReg;
 

@@ -7,6 +7,7 @@
 #include "dll.h"
 #include "operand.h"
 #include "vreg.h"
+#include "instprofile.h"
 
 typedef struct Block;
 
@@ -24,29 +25,31 @@ typedef enum {
  * machine instruction in the same type
  * or separate it out in its own type.
  * Leaning separating it out in its own type. */
-/* TODO: MInst needs to have predecessors and successors. */
+/* TODO: Inst needs to have predecessors and successors. */
 /* Extension of DDLElem. */
 typedef struct {
     DLLElem *next;
     DLLElem *prev;
 
-    size_t ind;
+    size_t ind;  // Arena index.
     InstType type;
+    VReg vregs[MAX_OPERAND];
 
     union {
         struct {
             void *des; /* Not used after block construction. */
-        } jump;
+        } jump;  // TODO - go in tmp inst info
 
         struct {
-            Operand operand1;
-            Operand operand2;
-            Operator operator;
             void *des; /* Not used after block construction. */
-        } cond;
-    } instruction;
+        } cond;  // TODO - go in tmp inst info
 
-    bool is_leader;
+        struct {
+            VMem vmem;
+        } ldr;
+    } inst;
+
+    bool is_leader;  // TODO - go in tmp inst info
 
     Block *block;
 } Inst;

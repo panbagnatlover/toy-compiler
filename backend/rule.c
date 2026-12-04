@@ -10,7 +10,7 @@
 // typedef void (*CombineFunc)(Inst *inst);
 
  /* TODO: refine. include or exclude boundaries */
-bool no_redef_or_use_between(VR r, MInst *a, MInst *b) {
+bool no_redef_or_use_between(VR r, Inst *a, Inst *b) {
     /* Block of instruction a must dominate
      * block of instruction b */
     if (!dominate(a->block, b->block)) return false;
@@ -21,7 +21,7 @@ bool no_redef_or_use_between(VR r, MInst *a, MInst *b) {
         if (!a->block->def[r] && !a->block->use[r]) return true;
 
         /* Otherwise, check instruction by instruction */
-        MInst *n = a->next;
+        Inst *n = a->next;
         while (n && n != b) {
             if (r used in n or r defined in n) return false;
         }
@@ -90,7 +90,7 @@ bool eligibility_add_ldr(Inst *inst) {
     /* Validate r1 has only one definition. */
     if (e->r1->defs.size() != 1) return false;
     VReg *r = e->r1->defs[0];
-    MInst *s = r->inst;
+    Inst *s = r->inst;
 
     /* Validate s is the form of ADD r, x, y. */
     s is of the form ADD r, x, y;
@@ -108,7 +108,7 @@ bool eligibility_add_ldr(Inst *inst) {
 }
 
 void combine_add_ldr(Inst *inst, Array *changed, Array *inst_info) {
-    MInst *s = entry->r1->def[0];
+    Inst *s = entry->r1->def[0];
 
     replace entry instruction with LDR;
     entry->r3 = s->r3;
@@ -119,8 +119,8 @@ void combine_add_ldr(Inst *inst, Array *changed, Array *inst_info) {
     /* Remove s. Since r1 has no other use,
      * s is safe to delete. No def chain needs
      * to be updated. */
-    MInst *s_next = s->next;
-    MInst *s_prev = s->prev;
+    Inst *s_next = s->next;
+    Inst *s_prev = s->prev;
     if (s_next) s_next->prev = s_prev;
     if (s_prev) s_prev->next = s_next;
     s->block = NULL;
@@ -143,7 +143,7 @@ void combine_add_ldr(Inst *inst, Array *changed, Array *inst_info) {
 }
 
 /* NOTE:
- * When lowered to MInst, STR memory is either
+ * When lowered to Inst, STR memory is either
  * a variable (with its own size, offset) or
  * a [reg, reg] or [reg, const]. In the case
  * of [reg, reg/const], need to assess:
@@ -156,7 +156,7 @@ void combine_add_ldr(Inst *inst, Array *changed, Array *inst_info) {
 /* TODO: we also don't have rules that manipulate
  * memory offsets because alias analysis is
  * set in stone before backend. */
-bool rule4_eligible(MInst *entry) {
+bool rule4_eligible(Inst *entry) {
     /* Validate r2 only has one use. */
     if (entry->r2->uses.size() != 1) return false;
     VReg *n_r2 = entry->r2->uses[0];
@@ -169,14 +169,14 @@ bool rule4_eligible(MInst *entry) {
 
     /* Walk up the memory chain and check
      * the alias type of instructions. */
-    Queue<MInst *> worklist;
-    Set<MInst *> added;
+    Queue<Inst *> worklist;
+    Set<Inst *> added;
     for (p in entry->predecessors) {
         worklist.add(p);
         added.add(p);
     }
 
-    MInst *dominator = NULL;
+    Inst *dominator = NULL;
     int steps = 0;
     int MAX_STEPS = 10;
 
@@ -186,7 +186,7 @@ bool rule4_eligible(MInst *entry) {
         steps++;
         if (steps == MAX_STEPS) return false;
 
-        MInst *top = worklist.front();
+        Inst *top = worklist.front();
         worklist.pop();
 
         if (top is a STR instruction) {
@@ -229,13 +229,13 @@ bool rule4_eligible(MInst *entry) {
     return true;  // TODO - return the dominator
 }
 
-void rule4_combine(MInst *entry, MInst *str, MInst *use, Set<MInst *> &changed, Set<MInst *> &removed) {
+void rule4_combine(Inst *entry, Inst *str, Inst *use, Set<Inst *> &changed, Set<Inst *> &removed) {
     replace r2 in use with str->r1;
 
     /* Remove the LDR instruction. */
     entry->inst = NULL;
-    MInst *prev = entry->prev;
-    MInst *next = entry->next;
+    Inst *prev = entry->prev;
+    Inst *next = entry->next;
     if (prev) prev->next = next;
     if (next) next->prev = prev;
 
@@ -444,24 +444,3 @@ q = p + 1
 *(q + 2) = 2
 
 Dominator tree that allows O(1) querying. */
-
-/* TODO - Handling Mid-Pass VReg Allocation (If New VRegs Are Created)
- * During combining, you might occasionally
- * create a new virtual register
- * (for example, splitting a 64-bit operation
- * into two 32-bit operations, or creating a
- * temporary constant register).
- * You do not need to re-run the whole tagging
- * pass when this happens:
- * Bitset Expansion: Simply resize the BitVector
- * when allocating a new VReg index
- * ($N \rightarrow N+1$).
- * Local Update: Set the bit for the new VReg
- * index in Def[CurrentBB].
- * Conservatism: Because the new VReg was
- * just created in CurrentBB, it didn't exist
- * in any prior basic block. Its bit remains 0
- * (false) across all other basic blocks,
- * which is mathematically exact!
- * Can overallocate initially to create some buffer
- * to avoid having to resize for all blocks. */

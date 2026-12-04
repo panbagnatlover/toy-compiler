@@ -32,47 +32,130 @@
 #include "dominator.h"
 #include "aliasmap.h"
 #include "selection.h"
-
-#define MAX_PROCESS_COUNT 5
+#include "instprofile.h"
 
 typedef struct {
     bool added;
     bool removed;
     uint8_t process_count;
+    Chain *chains[MAX_OPERAND];
+    PointToSet pt_set;  // Only relevant if vmem base type is VMEM_BASE_VREG
 } InstInfo;
+
+typedef struct {
+    Arena lowered_blocks;
+    Array blocks;          // fixed block size
+    Arena lowered_insts;   // fixed 
+    Arena chain_arena;
+    Array inst_info_arr;
+} SelectionContext;
+
+SelectionContext *init_selection_context(Array *blocks) {
+    SelectionContext *c = malloc(sizeof(SelectionContext));
+    init_arena(sizeof(Block), DEFAULT_BUCKET_SIZE, &c->lowered_blocks);
+    init_array(sizeof(Block *), blocks->size, &c->blocks);
+    init_arena(sizeof(Inst), DEFAULT_BUCKET_SIZE, &c->lowered_insts);
+    init_arena(sizeof(Chain), DEFAULT_BUCKET_SIZE, &c->chain_arena);
+    /* We deliberately do not initialize inst info array until
+     * insts are lowered. */
+    return c;
+}
+
+/* Create use-def linkage between def inst and use inst,
+ * assuming such a linkage does not exist yet. Each
+ * vreg has its own def or use chain depending on whether
+ * it is the lhs or rhs of an instruction. For a def vreg,
+ * for each vregs that use it, there exists a separate
+ * def-use linkage, where the defs are linked by a DLL.
+ * For a use vreg, for each vregs that may define it, there
+ * exists a separate use-def linkage, where the uses are
+ * linked by a DLL.
+ * Example diagram for the use-def chain, where an vreg is used
+ * in two places, and for each instance, the vreg can be
+ * defined by the same two definitions:
+ *      D1                   D2
+ *      |                     |
+ *      def <-> def  def <-> def
+ *      |          X          |
+ *      use <-> use  use <-> use
+ *      |                     |
+ *      U1                    U2
+ */
+void create_use_def_chain(
+    Inst *def_inst,
+    uint8_t lhs_ind,
+    Inst *use_inst,
+    uint8_t rhs_ind,
+    SelectionContext *sc
+) {
+    /* Get def and use chains. */
+    InstInfo *def_info = sc->inst_info_arr[def_inst->ind];
+    InstInfo *use_info = sc->inst_info_arr[use_inst->ind];
+    Chain *d = def_info->chains[lhs_ind];
+    Chain *u = use_info->chains[rhs_ind];
+
+    /* If def or use chains do not exist, create them. */
+    if (!d) {
+        d = newchain(); // TODO create new chain on arena;
+        d->type = CHAIN_DEF;
+        d->owner = &def_inst->vregs[lhs_ind];
+        def_info->chains[lhs_ind] = d;
+    }
+    if (!u) {
+        u = newchain();
+        u->type = CHAIN_USE;
+        u->owner = &use_inst->vregs[rhs_ind];
+        use_info->chains[rhs_ind] = u;
+    }
+
+    /* Create Def and Use objects. */
+    Def *def = newdef();  // TODO create on arena;
+    Use *use = newuse();  // TODO create on arena;
+
+    def->use = use;
+    def->chain = d;
+    push_dll_elem(def, d);
+
+    use->def = def;
+    use->chain = u;
+    push_dll_elem(use, u);
+}
 
 /* Returns a new array. Old blocks and instructions
  * will be freed. */
-Array *selection(Array *blocks, Context *c) {
-    /* Mapping table from old block ind to new block ind */
-    size_t *map = malloc(sizeof(size_t) * blocks->size);
-    /* Array of new blocks in reverse postorder */
-    Array *new_blocks = array(sizeof(Block), i);  // TODO: allocate size of blocks->size
+void selection(Array *blocks, Context *c) {
+    /* Initialize selection context. */
+    SelectionContext *sc = init_selection_context(blocks);
 
-    Block **arr = (Block **) new_blocks->arr;
+    Block **arr = (Block **) sc->blocks.arr;
     Block **old_arr = (Block **) blocks->arr;
 
+    /* Create new block objects in arena and populate
+     * pointer array in reverse postorder. */
     for (int i = 0; i < blocks->size; i++) {
-        arr[i] = newblock(); // TODO: Should create in c->block_arena
-        arr[i]->ind = i;
-        map[old_arr[i]->ind] = i;
+        Block b;
+        b.type = old_arr[i]->type;
+        b.ind = i;
+        b.rpo_num = i;
+        ArenaRef ref = push_arena(&b, sizeof(Block), &sc->lowered_blocks);
+        arr[i] = ref.ref;
     }
 
     // TODO: add APIs to use array as a stack / queue
     // TODO: size should be at least INST_POOL_SIZE
-    Array *worklist = array(sizeof(Inst *), i);
+    Array worklist;
+    init_array(sizeof(Inst *), DEFAULT_ARRAY_SIZE, &worklist);
 
     for (int i = 0; i < blocks->size; i++) {
         /* Create linkage between blocks. */
         Block *block = old_arr[i];
-        arr[i]->bl0 = block->bl0 ? arr[map[block->bl0->ind]] : NULL;
-        arr[i]->bl1 = block->bl1 ? arr[map[block->bl1->ind]] : NULL;
+        arr[i]->bl0 = block->bl0 ? arr[block->bl0->rpo_num] : NULL;
+        arr[i]->bl1 = block->bl1 ? arr[block->bl1->rpo_num] : NULL;
         for (p in block->prececessors) {
-            arr[map[block->ind]]->predecessors.add(arr[map[p->ind]]);
+            arr[block->rpo_num]->predecessors.add(arr[p->rpo_num]);
         }
 
         if (block->type == ENTRY || block->type == EXIT) {
-            arr[i]->type = block->type;
             continue;
         }
 
@@ -93,36 +176,52 @@ Array *selection(Array *blocks, Context *c) {
         Inst *inst = (Inst *) insts->head;
         while (inst) {
             inst->block = arr[i];
-            push_array(&inst, worklist);
+            push_array(&inst, &worklist);
             inst = inst->next;
         }
     }
 
-    /* TODO: free old blocks and old insts and map. */
+    /* Free stale arena and array objects in context. */
+    free(c->block_arena); // TODO - free arena
+    free(c->block_rpo_array.arr);
+    free(c->inst_arena);  // TODO - free arena
+
+    /* Create inst info objects for each lowered inst. */
+    init_array(sizeof(InstInfo), sc->lowered_insts.total_occupied, &sc->inst_info_arr);
+    for (each lowered inst in arena) {
+        InstInfo info;
+        info.added = false;
+        info.removed = false;
+        info.process_count = 0;
+        for (uint8_t i = 0; i < MAX_OPERAND; i++) {
+            info.chains[i] = NULL;
+        }
+        push_array(&info, &sc->inst_info_arr);
+    }
 
     /* Analyze reaching definitions on vregs. */
-    ReachingDefContext *rd = reaching_def(new_blocks);
+    ReachingDefContext *rd = reaching_def(sc->blocks);
     Array *dfa_objs_arr = rd->objs;
     Array *dfa_defs_arr = rd->defs;
     ReachingDefDFAObject *dfa_objs = (ReachingDefDFAObject *) dfa_objs_arr->arr;
     BitArray **dfa_defs = (BitArray **) dfa_defs_arr->arr;
 
-    /* TODO: Encode the domain of virtual registers
-     * into a bitset, and tag def / use for each block. */
+    /* TODO: tag def / use for each block. */
+    /* Build use-def chain for each vreg. */
     for (int i = 0; i < dfa_objs_arr->size; i++) {
         Block *block = dfa_objs[i].block;
         BitArray *reaching_defs = dfa_objs[i].in;
-        Inst *inst = (Inst *) block->insts->head;
-        while (inst) {
-            BitArray *tmp = bitarray();
+        Inst *inst = (Inst *) block->insts.head;
+        for (each inst) {
+            BitArray tmp = bitarray();
             /* For each used vreg, find the set of reached definitions
              * and set up use-def chains. */
             for (each used vreg) {
                 size_t iter = 0;
-                intersect_bitarray(dfa_defs[vreg->var->ind], reaching_defs, tmp);
+                intersect_bitarray(dfa_defs[vreg->var->ind], reaching_defs, &tmp);
                 while(iter = iter_bitarray(tmp, iter)) {
-                    Inst *def_inst = get inst with ind iter;
-                    create_use_def_chain(def_inst->lhs, &vreg);
+                    Inst *def_inst = get inst with ind iter from sc->lowered_insts;
+                    create_use_def_chain(def_inst, 0, inst, vreg.ind, sc);
                     iter++;
                 }
             }
@@ -132,45 +231,45 @@ Array *selection(Array *blocks, Context *c) {
 
     /* TODO: build memory chain. */
 
-    /* Create inst info array to store temp metadata about
-     * each instruction during the peephole process. */
-    Array *inst_info_arr = array(sizeof(InstInfo), i); // TODO: inst pool size
-    InstInfo *inst_info = (InstInfo *) inst_info_arr->arr;
-    for (int i = 0; i < inst_info_arr->size; i++) {
-        inst_info[i].process_count = 0;
-        inst_info[i].added = false;  // Marks if an instruction is currently in queue
-        inst_info[i].removed = false;  // Marks if an instruction is removed from the program
-    }
+    /* Create a temp changed array for logging insts
+     * that are modified in each iteration. */
+    Array changed;
+    init_array(sizeof(Inst *), DEFAULT_ARRAY_SIZE, &changed);
 
-    Array *changed = array(sizeof(Inst *), i);
-
-    while (worklist->size) {
+    while (worklist.size) {
         Inst *inst = back_array(worklist);
-        pop_array(worklist);
+        pop_array(&worklist);
 
-        inst_info[inst->ind].added = false;
-        if (inst_info[inst->ind].removed) continue;
+        InstInfo *inst_info = sc->inst_info_arr[inst->ind];
+        inst_info->added = false;
+        if (inst_info->removed) continue;
 
         /* Cap process count by MAX_PROCESS_COUNT to
          * avoid infinite recursion. */
-        inst_info[inst->ind].process_count++;
+        inst_info->process_count++;
 
         /* TODO: need to incrementally change block def and use? */
         Array *rules = get_all_rules(inst);
         for (rule_ind in rules) {
             Rule *rule = get_rule(rule_ind);
             if (!rule->check_eligibility(inst)) continue;
-            rule->combine(inst, changed);
-            for (inst_ind in changed) {
-                if (!inst_info[inst_ind].added) {
-                    add inst_ind to worklist;
-                    inst_info[inst_ind].added = true;
+            rule->combine(inst, &changed, inst_info);
+            for (changed_inst in changed) {
+                InstInfo *changed_info = sc->inst_info_arr[changed_inst->ind];
+                if (!changed_info->added) {
+                    push_array(&changed_inst, &worklist);
+                    changed_info->added = true;
                 }
             }
-            reset_array(changed);
+            reset_array(&changed);
             break;
         }
     }
+
+    /* Add the new blocks and insts to Context. */
+    c->block_arena = sc->lowered_blocks;
+    c->block_rpo_array = sc->blocks;
+    c->inst_arena = sc->lowered_insts;
 
     // /* TODO after function implementation
     //  * - Add prologue and epilogue */
@@ -205,7 +304,7 @@ Inst *lower(Inst *instruction) {
 
         case COPY:
             VReg r = newvreg();
-            MInst *head;
+            Inst *head;
             MINst *tail;
             if (lhs is register) copy lhs attributes to r;
 

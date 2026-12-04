@@ -339,7 +339,7 @@ void init_alloc(Array *blocks, LoopContext *lc, LivenessDFAObject *objs, RegAllo
     Dict *var_to_info;
     Array *loop_to_info;
 
-    for each block {
+    for (each block in blocks) {
         DLL slots = &c->block_to_slots[block->ind];
 
         /* Initialize slot counter. Leave index gaps between 
@@ -415,12 +415,13 @@ void init_alloc(Array *blocks, LoopContext *lc, LivenessDFAObject *objs, RegAllo
             extend start in curr_interval to slot;
             push curr_interval to intervals;
         }
-    }
 
-    for (each loop in lc->loops) {
-        for each block in loop->blocks {
-            create interval from live in and live out slots;
+        /* Add block interval to loop intervals. */
+        Loop *loop = lc->block_to_loop[block->ind];
+        create interval from live in and live out slots;
+        while (loop) {
             add interval to loop_intervals[loop->ind];
+            loop = loop->parent;
         }
     }
 }
@@ -780,7 +781,7 @@ SplitStrategy try_hot_loop_splitting(VarInfo *info, RegAllocContext *c) {
          * MOV instructions would be inserted after these predecessors
          * and before these successors, costing 1 cycle for each iteration. */
         for (p in loop->header->predecessors) {
-            if (p in loop) continue;
+            if (block_in_loop(p, loop)) continue;
 
             get slot at live out of p;
             if (is_live(info->var, slot))
@@ -788,7 +789,7 @@ SplitStrategy try_hot_loop_splitting(VarInfo *info, RegAllocContext *c) {
         }
 
         for (e in loop->exits) {
-            Block *s = e->bl0 not in loop->blocks ? e->bl0 : e->bl1;
+            Block *s = !block_in_loop(e->bl0, loop) ? e->bl0 : e->bl1;
             get slot at live in of s;
             if (is_live(info->var, slot))
                 sp.est_profit -= execution_weight of s;
@@ -991,9 +992,10 @@ void split_around_loop(VarInfo *info, SplitStrategy strategy, PQueue *worklist) 
 
     /* Insert MOV instructions. */
     for (p in loop->header->predecessors) {
-        DLL *slots = &c->block_to_slots[p->ind];
         /* Only consider predecessors outside the loop. */
-        if (p->innermost_loop == loop) continue;
+        if (block_in_loop(p, loop)) continue;
+
+        DLL *slots = &c->block_to_slots[p->ind];
         /* Only consider predecessors where info->var is
          * live out. */
         if (!is_live(info->var, slots->tail)) continue;

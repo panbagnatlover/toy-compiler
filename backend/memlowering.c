@@ -1,22 +1,28 @@
 #include "vreg.h"
 #include "memlowering.h"
 
-/* Tag each var as reg or stack variable. */
+/* Tag each variable as reg or stack variable. A variable
+ * must be allocated on the stack if:
+ * 1) its address is explicitly taken, e.g., x = &y;
+ * 2) it is the base of an array or struct. */
 void tag_var_type(Array *blocks) {
-    initialize every var as VAR_REG;
+    // TODO: ensure when creating variables, var_type is
+    // initialized as VAR_REG.
 
     for (each block) {
         for (each inst) {
             switch (inst->type) {
                 case a = &b:
-                    b->var->type = VAR_LOC;
+                    b->var->var_type = VAR_LOC;
+                    break;
+                case a[i] = b:
+                    a->var->var_type = VAR_LOC;
                     break;
                 ...
             }
         }
     }
 }
-
 
 /* Constant propagation + register promotion. */
 ErrCode mem2reg(Array *blocks, AliasState *alias_state) {

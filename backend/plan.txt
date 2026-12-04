@@ -9,6 +9,8 @@ Run CFG simplification pass every time a task changes
 instruction (e.g., optimization, selection, allocation).
 Graph is irreducable, i.e., no jump from outside a loop
 to the middle of a loop.
+Pointers are untyped.
+Every native type fits in a register.
 
 variable { // location of memory addresses
     bool is_reg; // whether the variable is a virtual register

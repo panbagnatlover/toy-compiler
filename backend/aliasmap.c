@@ -83,10 +83,7 @@
  * type at a memory.
  * 
  * TODO:
- * - insert_pt_set and insert_val_set, vs _op_val and _op_mem:
- * param is copy or reference?
- * - Free temp arrays correctly
- * - custom allocation for mem and val arrays with garbage collection?
+ * - _insert_pt_set membership using binary search
  */
 
 #include "aliasmap.h"
@@ -110,7 +107,7 @@ void seed_memories(AliasState *state) {
     err.pt_set.all = false;
     err.val_set.val_type = MUST_NAI;
     err.val_set.nai = true;
-    ArenaRef ref = push_arena(&err, sizeof(MemStateObj), &state->map);
+    ArenaRef ref = push_arena(&err, sizeof(MemStateObj), &state->obj);
     ((MemStateObj *) ref.ref)->ind = 0;
 
     MemStateObj all;
@@ -228,7 +225,7 @@ bool _insert_pt_set(PointToSet *a, MemStateObj *b, AliasState *state) {
     uint8_t count_base = 0;
     Var *prev_base = NULL;
     Var *curr_base = NULL;
-    for (int i = 0; i < pt_set->size; i++) {
+    for (i = 0; i < pt_set->size; i++) {
         curr_base = arr[i]->mem.base;
         if (curr_base == b->mem.base) break;
         if (curr_base != prev_base) {
@@ -243,7 +240,7 @@ bool _insert_pt_set(PointToSet *a, MemStateObj *b, AliasState *state) {
         if (count_base == MEM_K_THRES - 1) {
             free(pt_set->arr);
             pt_set->arr = NULL;
-            a->pt_type == MAY_ALL_MEM;
+            a->pt_type = MAY_ALL_MEM;
             a->all = true;
             a->err = true;
         }

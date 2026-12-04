@@ -10,30 +10,42 @@ typedef struct {
     uint8_t ind;  // Index of vmem in an instruction. Used for static execution profiling
 
     enum {
-        VMEM_VAR,  // e.g., define var1 = 0x12345, then [var1]
-        VMEM_REG,  // e.g., [SP, r]
-        VMEM_CON   // e.g., [SP, #32]
+        VMEM_VAR,   // e.g., define var1 = 0x12345, then [var1]
+        VMEM_ALOC,  // abstract location, e.g., [x, y]
+        VMEM_SLOC   // stack location, e.g., [SP, #4]
     } type;
 
-    union {
-        struct {
-            VReg vreg;     // Virtual register.
-            Var var;       // Stack-allocated variable.
+    enum {
+        VMEM_BASE_REG,
+        VMEM_BASE_VREG,
+        VMEM_BASE_VAR
+    } base_type;
+
+    enum {
+        VMEM_OFFSET_REG,
+        VMEM_OFFSET_VREG,
+        VMEM_OFFSET_CON
+    } offset_type;
+
+    struct {
+        union {
+            VReg *vreg;     // Virtual register.
+            Var *var;       // Stack-allocated variable.
         } base;
 
-        struct {
-            VReg vreg;     // Virtual register.
-            int constant;  // Integer constant.
+        union {
+            VReg *vreg;     // Virtual register.
+            int constant;   // Integer constant.
         } offset;
-    } aloc;                // Abstrack location.
+    } aloc;                 // Abstrack location.
 
-    union {
+    struct {
         Reg base;
-        struct {
+        union {
             Reg reg;
             int constant;
         } offset;
-    } sloc;                // Physical stack location.
+    } sloc;                 // Physical stack location.
 
     /* The # of bytes loaded from or stored to this vmem. */
     uint8_t size;

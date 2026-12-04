@@ -167,29 +167,16 @@ LoopContext *loop_indexing(Array *blocks) {
         c->innermost_loop_header[header->ind] = header;
     }
 
-    /* Tag loop membership. */
-    for (int i = 0; i < blocks->size; i++) {
-        Block *block = blocks[i];
-        Block *header = c->innermost_loop_header[i];
-        if (!header) continue;
-
-        Loop *curr = c->block_to_loop[header->ind];
-        while (curr) {
-            curr->blocks.add(block);
-            curr = curr->parent;
-        }
-    }
-
     /* Identify exits. If a loop block branches to a block
-    * outside the current block set, then the block is an exit. */
+     * outside the current block set, then the block is an exit. */
     for (int i = 0; i < blocks->size; i++) {
         Block *block = blocks[i];
         Loop *loop = c->block_to_loop[block->ind];
         while (
             loop
             && (
-                block->bl0 not in loop->blocks
-                || block->bl1 not in loop->blocks
+                !block_in_loop(block->bl0, loop, c)
+                || !block_in_loop(block->bl1, loop, c)
             )
         ) {
             loop->exits.add(block);
@@ -198,6 +185,13 @@ LoopContext *loop_indexing(Array *blocks) {
     }
 
     return c;
+}
+
+/* Check if the input block belongs to the input loop. */
+bool block_in_loop(Block *block, Loop *loop, LoopContext *c) {
+    Loop *l = c->block_to_loop[block->ind];
+    while (l != loop) l = l->parent;
+    return l == loop;
 }
 
 /* Insert sentinel blocks at critical loop edges.
@@ -240,7 +234,7 @@ void insert_critical_edge_blocks(LoopContext *c, Arena *block_arena) {
 
             /* Only consider exits outside the loop. */
             Block *s;
-            if (e->bl0 not in loop->blocks) {
+            if (!block_in_loop(e->bl0, loop, c)) {
                 s = e->bl0;
                 e->bl0 = b;
             }

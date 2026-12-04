@@ -7,7 +7,6 @@
 
 typedef struct {
     Block *header;
-    Array blocks;  // TODO: sorted or plain array?
     Array exits;  // Array of Block *
     Loop *parent;
     Loop *children;
