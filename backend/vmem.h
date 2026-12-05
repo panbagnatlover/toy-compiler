@@ -15,46 +15,42 @@ typedef struct {
         VMEM_SLOC   // stack location, e.g., [SP, #4]
     } type;
 
-    enum {
-        VMEM_BASE_REG,
-        VMEM_BASE_VREG,
-        VMEM_BASE_VAR
-    } base_type;
+    union {
+        Var *global_var;  // Global static variable.
 
-    enum {
-        VMEM_OFFSET_REG,
-        VMEM_OFFSET_VREG,
-        VMEM_OFFSET_CON
-    } offset_type;
+        struct {
+            enum {
+                VMEM_BASE_VREG,
+                VMEM_BASE_VAR
+            } base_type;
 
-    struct {
-        union {
-            VReg *vreg;     // Virtual register.
-            Var *var;       // Stack-allocated variable.
-        } base;
+            enum {
+                VMEM_OFFSET_VREG,
+                VMEM_OFFSET_CONS
+            } offset_type;
+            union {
+                VReg *vreg;     // Virtual register.
+                Var *var;       // Stack-allocated variable.
+            } base;
 
-        union {
-            VReg *vreg;     // Virtual register.
-            int constant;   // Integer constant.
-        } offset;
-    } aloc;                 // Abstrack location.
+            union {
+                VReg *vreg;     // Virtual register.
+                int constant;   // Integer constant.
+            } offset;
+        } aloc;
 
-    struct {
-        Reg base;
-        union {
-            Reg reg;
-            int constant;
-        } offset;
-    } sloc;                 // Physical stack location.
+        // TODO - global variable
+        struct {
+            Reg base;
+            union {
+                Reg reg;
+                int constant;
+            } offset;
+        } sloc;
+    } loc;
 
-    /* The # of bytes loaded from or stored to this vmem. */
-    uint8_t size;
-
+    uint8_t size;  // The # of bytes loaded from or stored to this vmem.
     Inst *inst;
-
-    PointToSet pt_set;  // TODO: include here?
 } VMem;
-
-AliasType alias(VMem *a, VMem *b);
 
 #endif
