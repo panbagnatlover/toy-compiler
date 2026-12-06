@@ -34,6 +34,7 @@ typedef struct {
     size_t ind;  // Arena index.
     InstType type;
     VReg vregs[MAX_OPERAND];
+    bool has_vmem;  // Has memory operation.
 
     union {
         struct {

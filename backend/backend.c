@@ -4,6 +4,7 @@
 #include "context.h"
 #include "cfg.h"
 #include "loop.h"
+#include "dominator.h"
 #include "aliasmap.h"
 #include "optimization.h"
 #include "scheduling.h"
@@ -39,6 +40,9 @@ int backend(Context *c) {
     /* Run simplification after analysis. */
     simplifyCFG(entry);
     blocks = orderCFG(entry);
+
+    /* Create dominator tree. */
+    init_dominator(blocks, c);
 
     /* Mark each var stack variable or reg. */
     tag_var_type(blocks);
@@ -93,9 +97,7 @@ cleanup:
  TODO for tmr:
  1. follow up - SArray insertion and removal O(n)
  2. Prologue and epilogue
- 5. Dominator tree, mem chain
- 7. pt set in vmem? use-def chain in vreg?
- 9. alias function bug
+ 5. mem chain
 */
 
 /* 

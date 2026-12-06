@@ -1,8 +1,6 @@
 /* Instruction selection.
  * Each vreg in instruction is a flat struct, not pointer
  * because vreg is flow sensitive.
- * TODO: instruction on an arena or array? Arena is difficult
- * for conversion from bitarray to inst.
  * 
  * Treat x = &a as  LD r, a. a represents a stack location
  * and it is not known yet. Eventually will be ADD r, SP, #some_offset.
@@ -47,7 +45,10 @@ typedef struct {
     Array blocks;          // fixed block size
     Arena lowered_insts;   // fixed 
     Arena chain_arena;
+    Arena uses;
+    Arena defs;
     Array inst_info_arr;
+    Array mem_chain_arr;   // block -> DLL mem chain
 } SelectionContext;
 
 SelectionContext *init_selection_context(Array *blocks) {
@@ -56,6 +57,8 @@ SelectionContext *init_selection_context(Array *blocks) {
     init_array(sizeof(Block *), blocks->size, &c->blocks);
     init_arena(sizeof(Inst), DEFAULT_BUCKET_SIZE, &c->lowered_insts);
     init_arena(sizeof(Chain), DEFAULT_BUCKET_SIZE, &c->chain_arena);
+    init_arena(sizeof(Use), DEFAULT_ARRAY_SIZE, &c->uses);
+    init_arena(sizeof(Def), DEFAULT_BUCKET_SIZE, &c->defs);
     /* We deliberately do not initialize inst info array until
      * insts are lowered. */
     return c;
@@ -186,17 +189,27 @@ void selection(Array *blocks, Context *c) {
     free(c->block_rpo_array.arr);
     free(c->inst_arena);  // TODO - free arena
 
-    /* Create inst info objects for each lowered inst. */
+    /* Create inst info objects for each lowered inst
+     * and populate mem_chain_arr. */
     init_array(sizeof(InstInfo), sc->lowered_insts.total_occupied, &sc->inst_info_arr);
-    for (each lowered inst in arena) {
-        InstInfo info;
-        info.added = false;
-        info.removed = false;
-        info.process_count = 0;
-        for (uint8_t i = 0; i < MAX_OPERAND; i++) {
-            info.chains[i] = NULL;
+    init_array(sizeof(DLL), sc->blocks.size, &sc->mem_chain_arr);
+    for (each new block) {
+        DLL *mem_chain = sc->mem_chain_arr[block->rpo_num];
+
+        for (each lowered inst) {
+            /* Initialize inst info. */
+            InstInfo info;
+            info.added = false;
+            info.removed = false;
+            info.process_count = 0;
+            for (uint8_t i = 0; i < MAX_OPERAND; i++) {
+                info.chains[i] = NULL;
+            }
+            push_array(&info, &sc->inst_info_arr);
+
+            /* If instruction has vmem, populate mem_chain_arr. */
+            if (lowered inst->has_vmem) push_dll_elem(&lowered_inst, mem_chain);
         }
-        push_array(&info, &sc->inst_info_arr);
     }
 
     /* Analyze reaching definitions on vregs. */
@@ -229,8 +242,6 @@ void selection(Array *blocks, Context *c) {
         }
     }
 
-    /* TODO: build memory chain. */
-
     /* Create a temp changed array for logging insts
      * that are modified in each iteration. */
     Array changed;
@@ -248,7 +259,6 @@ void selection(Array *blocks, Context *c) {
          * avoid infinite recursion. */
         inst_info->process_count++;
 
-        /* TODO: need to incrementally change block def and use? */
         Array *rules = get_all_rules(inst);
         for (rule_ind in rules) {
             Rule *rule = get_rule(rule_ind);
@@ -397,162 +407,108 @@ bool interval_overlap(int offset_a, int size_a, int offset_b, int size_b) {
 
 /* Given two VMems, return MUST_ALIAS, MAY_ALIAS,
  * or NO_ALIAS. */
-// TODO: if var type, compare var.location.
-// if aloc type: if base is var, compare base and offset.
-// if base is vreg, compare pt sets.
-// no need to compare sloc type.
+// TODO - during lowering, populate pt sets.
 AliasType alias(VMem *a, VMem *b, SelectionContext *sc) {
-    /* If VMem is represented by a global static variable,
-     * directly compare the variable. */
-    if (a->type == VMEM_VAR && b->type == VMEM_VAR) {
-        return a->loc.global_var == b->loc.global_var ? MUST_ALIAS : NO_ALIAS;
-    }
-
-    /* If VMem is represented by a stack variable,
-     * compare base and offset. */
-    if (
-        a->loc.aloc.base_type == VMEM_BASE_VAR
-        && b->loc.aloc.base_type == VMEM_BASE_VAR
-    ) {
-        // TODO: directly compare.
-    }
-
-    /* If both VMems are represented by a vreg,
-     * loop through the pt sets and assess overlap. */
-    if (
-        a->loc.aloc.base_type == VMEM_BASE_VREG
-        && b->loc.aloc.base_type == VMEM_BASE_VREG
-    ) {
-
-    }
-
-    /* If only one VMem is represented by a vreg,
-     * loop through the pt set and assess overlap. */
-    if (
-        a->loc.aloc.base_type == VMEM_BASE_VREG
-        && b->loc.aloc.base_type == VMEM_BASE_VREG
-    ) {
-        // TODO - assess both against global_var and stack var.
-    }
-
-    /* If either none, raise error. */
-    /* If both must and share base, and overlap, MUST. */
-    /* If either may, and share base, and overlap, MAY. */
+    Array *info_arr = &sc->inst_info_arr;
+    InstInfo *arr = (InstInfo *) info_arr->arr;
+    PointToSet *a_pt = &arr[a->inst->ind].pt_set;
+    PointToSet *b_pt = &arr[b->inst->ind].pt_set;
 
     /* If either a or b have NO MEM, raise error. */
-    if (a_pt.pt_type == NO_MEM || b_pt.pt_type == NO_MEM)
+    if (a_pt->pt_type == NO_MEM || b_pt->pt_type == NO_MEM)
         raise error;
     /* If either a or b MUST point to ERR, return NO ALIAS. */
-    if (a_pt.pt_type == MUST_MEM && err in a_pt) return NO_ALIAS;
-    if (b_pt.pt_type == MUST_MEM && err in b_pt) return NO_ALIAS;
+    if (a_pt->pt_type == MUST_MEM && a_pt->err) return NO_ALIAS;
+    if (b_pt->pt_type == MUST_MEM && b_pt->err) return NO_ALIAS;
     /* If either a or b MAY point to ALL_MEM, return MAY_ALIAS. */
-    if (a_pt.pt_type == MAY_ALL_MEM || b_pt.pt_type == MAY_ALL_MEM)
+    if (a_pt->pt_type == MAY_ALL_MEM || b_pt->pt_type == MAY_ALL_MEM)
         return MAY_ALIAS;
     /* If both MUST point to some memory... */
-    if (a_pt.pt_type == MUST_MEM && b_pt.pt_type == MUST_MEM) {
-        MemStateObj *a_obj = get first obj from a_pt;
-        MemStateObj *b_obj = get first obj from b_pt;
+    if (a_pt->pt_type == MUST_MEM && b_pt->pt_type == MUST_MEM) {
+        MemStateObj *a_obj = a_pt->mems.obj;
+        MemStateObj *b_obj = b_pt->mems.obj;
         /* If pointed-to memories do not share base, return NO ALIAS. */
         if (a_obj->mem.base != b_obj->mem.base) return NO_ALIAS;
         /* If pointed-to memories share base and intervals overlap,
          * return MUST_ALIAS. Else, NO_ALIAS. */
-        if (interval_overlap(a_obj->mem.offset.value, size_a, b_obj->mem.offset.value, size_b))
+        if (interval_overlap(a_obj->mem.offset.value, a->size, b_obj->mem.offset.value, b->size))
             return MUST_ALIAS;
+        /* Else, no alias. Note that MAY relationship cannot
+         * have ALL_VAL offset. */
         return NO_ALIAS;
     }
     /* If either MAY point to some memory... */
     else {
-        if (a_pt.pt_type == MUST_MEM || b_pt.pt_type == MUST_MEM) {
+        if (a_pt->pt_type == MUST_MEM || b_pt->pt_type == MUST_MEM) {
             MemStateObj *must_obj;
-            Array *may_objs;
-            int l_size, r_size;
-            if (a_pt.pt_type == MUST_MEM) {
-                must_obj = (MemStateObj *) a_pt.pt_set;
-                may_objs = b_pt.pt_set;
+            SArray *may_objs;
+            uint8_t l_size, r_size;
+            if (a_pt->pt_type == MUST_MEM) {
+                must_obj = a_pt->mems.obj;
+                may_objs = &b_pt->mems.objs;
                 l_size = a->size;
                 r_size = b->size;
             }
             else {
-                must_obj = (MemStateObj *) b_pt.pt_set;
-                may_objs = a_pt.pt_set;
+                must_obj = b_pt->mems.obj;
+                may_objs = &a_pt->mems.objs;
                 l_size = b->size;
                 r_size = a->size;
             }
-            for (obj in may_objs) {
-                if (may_obj->mem.base != must_obj->mem.base) continue;
-                if (may_obj->mem.offset.type == ALL_VAL) return MAY_ALIAS;
-                if (
-                    interval_overlap(
-                        must_obj->mem.offset.value, l_size,
-                        may_obj->mem.offset.value, r_size
-                    )
-                ) return MAY_ALIAS;
+
+            MemStateObj **arr = (MemStateObj **) may_objs->arr;
+            uint8_t i = find_insertion_pt_sarray(must_obj, may_objs);
+            /* Compare objs around insertion point. */
+            for (uint8_t j = i; j < i + 2 && j < may_objs->size; j++) {
+                if (arr[i]->mem.base == must_obj->mem.base) {
+                    if (arr[i]->mem.offset.type == ALL_VAL) return MAY_ALIAS;
+                    if (
+                        interval_overlap(
+                            must_obj->mem.offset.value, l_size,
+                            arr[i]->mem.offset.value, r_size
+                        )
+                    ) return MAY_ALIAS;
+                }
             }
             return NO_ALIAS;
         }
-        
-        Array *a_objs = a_pt.pt_set;
-        Array *b_objs = b_pt.pt_set;
 
-        for (a_obj in a_objs) {
-            for (b_obj in b_objs) {
-                if (a_obj->mem.base != b_obj->mem.base) continue;
-                if (a_obj->mem.offset.type == ALL_VAL) return MAY_ALIAS;
-                if (b_obj->mem.offset.type == ALL_VAL) return MAY_ALIAS;
-                if (
-                    interval_overlap(
-                        a_obj->mem.offset.value, a->size,
-                        b_obj->mem.offset.value, b->size
-                    )
-                ) return MAY_ALIAS;
-            }
+        /* Otherwise, if both MAY point to some memory... */
+        SArray *a_objs = &a_pt->mems.objs;
+        SArray *b_objs = &b_pt->mems.objs;
+        if (!a_objs->size || !b_objs->size) return NO_ALIAS;
+
+        MemStateObj **a_arr = (MemStateObj **) a_objs->arr;
+        MemStateObj **b_arr = (MemStateObj **) b_objs->arr;
+        uint8_t i = 0;
+        uint8_t j = 0;
+
+        while (i < a_objs->size || j < b_objs->size) {
+            Var *a_var = a_arr[i]->mem.base;
+            Var *b_var = b_arr[j]->mem.base;
+            Val a_offset = a_arr[i]->mem.offset;
+            Val b_offset = a_arr[i]->mem.offset;
+            /* Since both arrays are sorted, linearly compare
+             * the base vars and skip pairs that don't have
+             * matching bases. */
+            if (a_var->ind < b_var->ind) { i++; continue; }
+            if (a_var->ind > b_var->ind) { j++; continue; }
+            /* If a pair of objs have the same base and either
+             * has ALL_VAL offset, return MAY_ALIAS. */
+            if (a_offset.type == ALL_VAL || b_offset.type == ALL_VAL) return MAY_ALIAS;
+            /* Else if a pair of objs have the same base, compare
+             * if offset intervals overlap. */
+            if (
+                interval_overlap(
+                    a_offset.value, a->size,
+                    b_offset.value, b->size
+                )
+            ) return MAY_ALIAS;
+            /* Increment relevant index for the next comparison. */
+            if (i == a_objs->size - 1) j++;
+            else if (j == b_objs->size - 1) i++;
+            else if (a_offset.value < b_offset.value) i++;
+            else j++;
         }
-        return NO_ALIAS;
     }
 }
-
-
-y = &a;
-x1 = y + 1;
-z1 = *x1;
-x2 = y + 2;
-z2 = *x2;
-
-
-y = &a; // pt(y) = {a}
-t = y + 1; // pt(t) = {a, 1};
-*t = x; // val(a, 1) = val(x);
-t2 = y + 2; // pt(t2) = {a, 2};
-*t2 = z; // val(a, 2) = val(z);
-k = &t; // pt(k) = {t};
-t3 = y + 1; // pt(t3) = {a, 1};
-
-x = 0x12345; // pt(x) = {0x12345}
-*x = 1; // val(0x12345) = 1
-ST [x], #0x12345; // Store to x.location, x represents (r1, r2), pt(mem) = {x}
-LD r, [x];  // Load value at x.location
-ST [r], #1;  // Store 1 to 0x12345
-
-t = y + 1;
-*t = x;
-t2 = y + 2;
-*t2 = z;
-// If t, t2 are vregs
-ADD t, y, 1;
-ST [t], x; // Store to t.value; pt(mem) = pt(t) = {a, 1}
-ADD t2, y, 2;
-ST [t2], z; // Store to t2.value; pt(mem) = pt(t2) = {a, 2}
-// If t, t2 are stack locs
-ADD r, y, 1;
-ST [<t>], r; // Store to t.loc; pt(mem) = t; mem.value = t.location
-LD r2, [<t>];
-ST [r2], x;  // Store to r2.value; pt(mem) = pt(t) = {a, 1}
-ADD r3, y, 2;
-ST [<t2>], r3; // Store to t2.loc; pt(mem) = t2
-LD r4, [<t2>];
-ST [r4], z;  // Store to r4.value; pt(mem) = pt(t2) = {a, 2}
-
-ADD r1, y, 1;
-ST r1, [mem1]; // pt(mem1) MUST= {(x, 0)}
-LD r2, [mem1];
-LD r3, [r2];  // pt(r2) = pt(x, 0)

@@ -10,6 +10,8 @@ typedef struct {
     SortFunc sort_func;
 } SArray;
 
+size_t find_insertion_pt_sarray(void *obj, SArray *array);
 void insert_sarray(void *obj, SArray *array);
+void remove_sarray(void *obj, SArray *array);
 
 #endif
