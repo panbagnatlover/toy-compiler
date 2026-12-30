@@ -201,7 +201,7 @@ Slot *mov_insertion(Slot *slot, Var *lhs, Var *rhs) {
     return n_slot;
 }
 
-void allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDFAObject *objs) {
+RegAllocContext *allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDFAObject *objs) {
     // TODO: precolor
     if (NUM_REG - precolored_regs < MAX_OPERAND) raise error;
 

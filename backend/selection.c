@@ -21,7 +21,6 @@
 #include "arena.h"
 #include "block.h"
 #include "memory.h"
-#include "vmem.h"
 #include "inst.h"
 #include "dll.h"
 #include "bitarray.h"
@@ -172,8 +171,9 @@ void selection(Array *blocks, Context *c) {
          * to worklist. */
         Inst *old_inst = (Inst *) old_insts->head;
         while (old_inst) {
-            DLL *new_insts = lower(old_inst);
-            push_dll(new_insts, insts);
+            DLL new_insts;
+            lower(old_inst, &new_insts);
+            push_dll(&new_insts, insts);
             old_inst = old_inst->next;
         }
         Inst *inst = (Inst *) insts->head;
@@ -253,7 +253,7 @@ void selection(Array *blocks, Context *c) {
 
         InstInfo *inst_info = sc->inst_info_arr[inst->ind];
         inst_info->added = false;
-        if (inst_info->removed) continue;
+        if (inst_info->removed || inst_info->process_count >= MAX_PROCESS_COUNT) continue;
 
         /* Cap process count by MAX_PROCESS_COUNT to
          * avoid infinite recursion. */
@@ -280,28 +280,6 @@ void selection(Array *blocks, Context *c) {
     c->block_arena = sc->lowered_blocks;
     c->block_rpo_array = sc->blocks;
     c->inst_arena = sc->lowered_insts;
-
-    // /* TODO after function implementation
-    //  * - Add prologue and epilogue */
-    // MBlock *m_entry = map[b_entry];
-    // MBlock *m_exit = map[b_exit];
-
-    // /* TODO - create new blocks */
-    // next ins = SUB SP, SP, #8;
-    // next ins = STR FP, [SP];
-    // next ins = MOV FP, SP;
-    // next ins = SUB SP, SP, size;  // size TBD
-
-	// // TODO - after register alloc, save callee-managed register state
-
-    // // TODO - tear down, restore callee-managed register state
-    // m_exit->head = MOV SP, FP;
-    // next ins = LDR FP, [SP];
-    // next ins = ADD SP, SP, #8;
-    // next ins = br [SP];
-    
-    // create next block;
-    // next ins = ADD SP, SP #8;
 }
 
 /* Macro expansion. */
@@ -309,51 +287,386 @@ void selection(Array *blocks, Context *c) {
  * TODO: keep LDR, STR simple, with bool signed and
  * uint8_t width. Adjust LDR and STR instructions
  * during final emission. */
-Inst *lower(Inst *instruction) {
-    switch (instruction->type) {
+/* 
+    IR_COPY,        // a = b
+    IR_NEG,         // a = -b
+    IR_NOT,         // a = ~b
+    IR_ADD,         // a = b + c
+    IR_SUB,         // a = b - c
+    IR_MUL,         // a = b * c
+    IR_DIV,         // a = b / c
+    IR_AND,         // a = b && c
+    IR_OR,          // a = b || c
+    IR_LDR,         // a = *b
+    IR_ADDR,        // a = &b
+    IR_STR,         // *a = b
+    IR_ARR_STR,     // a[i] = b
+    IR_ARR_LDR,     // b = a[i]
+    IR_BR_LCMP,     // if a < b goto L1
+    IR_BR_GCMP,     // if a > b goto L1
+    IR_BR_LECMP,    // if a <= b goto L1
+    IR_BR_GECMP,    // if a >= b goto L1
+    IR_BR_EQCMP,    // if a == b goto L1
+    IR_BR_NECMP,    // if a != b goto L1
+    IR_BR_TRUE,     // if a goto L1
+    IR_BR_FALSE,    // if ~a goto L1
+    IR_BR,          // goto L1
+ */
 
-        case COPY:
-            VReg r = newvreg();
-            Inst *head;
-            MINst *tail;
-            if (lhs is register) copy lhs attributes to r;
+/* Create vmem from a stack variable during lowering.
+ * The stack variable may be accompanies by an offset value. */
+void _init_stack_var_vmem(
+    VMem *vmem,
+    Var *var,
+    int cons_offset,
+    Var *var_offset,
+    Inst *inst,
+    AliasState *state,
+    SelectionContext *sc
+) {
+    Array *info_arr = &sc->inst_info_arr;
+    InstInfo *info = &((InstInfo *) info_arr->arr)[inst->ind];
 
-            if (rhs is constant integer) {
-                Int i = newint(rhs.value);
-                r.type = REG_X;
-                head = MOV r, i;
-            }
-            else if (rhs is constant fp) {
-                Fp c = newfp(rhs.value);  // Creates a fp in constant pool, which will be keyed by a labeled location
-                r.type = REG_V;
-                head = LDR r, c;  // LDR r, =label
-            }
-            else if (rhs is register) {
-                VReg r2 = newvreg();
-                copy rhs attributes to r2;
-                r.type = rhs.type;
-                head = MOV r, r2;
-            }
-            else {
-                Loc l = newloc();
-                copy rhs attributes to l;
-                r.type = l.type;
-                head = LDR r, l;  // LDR r, [SP, offset]
-            }
+    vmem->inst = inst;
+    vmem->size = var->type->width;
+    vmem->type = VMEM_LOC;
+    vmem->loc.base_type = VMEM_BASE_VAR;
+    vmem->loc.var_base = var;
 
-            if (lhs is register) tail = head;
-            else {
-                Loc l = newloc();
-                copy lhs attributes to l;
-                tail = STR r, l;  // STR r, [SP, offset]
-                head->next = tail;
-                tail->prev = head;
-            }
+    /* Populate offset. */
+    ValSet *val_set = NULL;
+    if (var_offset) {
+        vmem->loc.offset_type = VMEM_OFFSET_VAR;
+        vmem->loc.var_offset = var_offset;
+        /* Extract offset values. */
+        Val tmp_o = { VAL, 0 };
+        MemStateObj *obj = get_mem(var_offset, tmp_o, state);
+        val_set = &obj->val_set;
+    }
+    else {
+        vmem->loc.offset_type = VMEM_OFFSET_CONS;
+        vmem->loc.cons_offset = cons_offset;
+    }
 
-            return head;
+    /* When a vmem consists of a stack variable, it points to
+     * the stack variable itself. It is guaranteed that every
+     * mem(base, offset) combo exists from alias analysis. */
+    if (!val_set) {
+        info->pt_set.pt_type = MUST_MEM;
+        Val tmp_o = { VAL, cons_offset };
+        info->pt_set.mems.obj = get_mem(var, tmp_o, state);
+        info->pt_set.all = false;
+        info->pt_set.err = false;
+    }
+    else if (val_set->val_type == NO_VAL || val_set->val_type == MUST_NAI) {
+        raise error;
+    }
+    else if (val_set->val_type == MAY_ALL_VAL || val_set->val_type == MAY_ALL_NAI) {
+        info->pt_set.pt_type = MAY_MEM;
+        Val tmp_o = { ALL_VAL, 0 };
+        MemStateObj *obj = get_mem(var, tmp_o, state);
+        insert_sarray(obj, &info->pt_set.mems.objs);
+        info->pt_set.all = false;
+        info->pt_set.err = false;
+    }
+    else if (val_set->val_type == MUST_VAL) {
+        info->pt_set.pt_type = MUST_MEM;
+        Val tmp_o = { VAL, val_set->vals.val.value };
+        info->pt_set.mems.obj = get_mem(var, tmp_o, state);
+        info->pt_set.all = false;
+        info->pt_set.err = false;
+    }
+    else {
+        info->pt_set.pt_type = MAY_MEM;
+        if (val_set->nai) info->pt_set.err = true;
+        info->pt_set.all = false;
+        for (uint8_t i = 0; i < VAL_K_THRES; i++) {
+            Val tmp_o = { VAL, ((size_t *) val_set->vals.vals.arr)[i] };
+            MemStateObj *obj = get_mem(var, tmp_o, state);
+            insert_sarray(obj, &info->pt_set.mems.objs);
+        }
+    }
+}
 
+/* Create vmem from a global mem variable during lowering. */
+void _init_global_var_vmem(
+    VMem *vmem,
+    Var *var,
+    Inst *inst,
+    AliasState *state,
+    SelectionContext *sc
+) {
+    Array *info_arr = &sc->inst_info_arr;
+    InstInfo *info = &((InstInfo *) info_arr->arr)[inst->ind];
+
+    vmem->inst = inst;
+    vmem->size = var->type->width;
+    vmem->global_var = var;
+    vmem->type = VMEM_VAR;
+
+    /* When a vmem consists of a global variable, it points to
+     * the global variable itself. */
+    info->pt_set.pt_type = MUST_MEM;
+    Val tmp_o = { VAL, 0 };
+    info->pt_set.mems.obj = get_mem(var, tmp_o, state);
+    info->pt_set.all = false;
+    info->pt_set.err = false;
+}
+
+/* Create vmem from a reg variable during lowering.
+ * The reg variable is created during lowering and
+ * cannot be accompanied by an offset value. */
+void _init_vreg_var_vmem(
+    VMem *vmem,
+    Var *var,
+    Inst *inst,
+    PointToSet *pt_set,
+    AliasState *state,
+    SelectionContext *sc
+) {
+    Array *info_arr = &sc->inst_info_arr;
+    InstInfo *info = &((InstInfo *) info_arr->arr)[inst->ind];
+
+    vmem->inst = inst;
+    vmem->size = var->type->width;
+    vmem->loc.base_type = VMEM_BASE_VAR;
+    vmem->loc.var_base = var;
+    vmem->loc.offset_type = VMEM_OFFSET_CONS;
+    vmem->loc.cons_offset = 0;
+    vmem->type = VMEM_LOC;
+
+    /* When a vmem consists of a reg variable, it inherits the
+     * point-to set from IR. */
+    info->pt_set.pt_type = pt_set->pt_type;
+    info->pt_set.all = pt_set->all;
+    info->pt_set.err = pt_set->err;
+    if (pt_set->pt_type == MUST_MEM) info->pt_set.mems.obj = pt_set->mems.obj;
+    else info->pt_set.mems.objs = pt_set->mems.objs;
+}
+
+/* Create MOV or FMOV instruction. */
+void emit_mov(Inst *inst, Var *l, Operand *r) {
+    /* Ensure left side is a virtual register. */
+    if (l->var_type != VAR_REG) raise error;
+
+    inst->mc.vregs[0].ind = 0;
+    inst->mc.vregs[0].inst = inst;
+    inst->mc.vregs[0].var = l;
+
+    /* If the right operand is a constant... */
+    if (r->id == CONST) {
+        switch (r->constant.type) {
+            case T_INT:
+                inst->type = INST_MOV;
+                inst->mc.mov.imm = true;
+                inst->mc.mov.int_c = r->constant.num;
+                break;
+            case T_BOOL:
+                inst->type = INST_MOV;
+                inst->mc.mov.imm = true;
+                inst->mc.mov.int_c = (int) r->constant.boo;
+                break;
+            case T_FLOAT:
+                inst->type = INST_FMOV;
+                inst->mc.fmov.imm = true;
+                inst->mc.fmov.fp_c = r->constant.flo;
+                break;
+            default:
+                raise error;
+        }
+    }
+
+    /* Else if right operand is a virtual register... */
+    else if (r->var->var_type == VAR_REG) {
+        inst->mc.vregs[1].ind = 1;
+        inst->mc.vregs[1].inst = inst;
+        inst->mc.vregs[1].var = r->var;
+
+        switch (r->var->type->id) {
+            case T_INT:
+                inst->type = INST_MOV;
+                inst->mc.mov.imm = false;
+                break;
+            case T_BOOL:
+                inst->type = INST_MOV;
+                inst->mc.mov.imm = false;
+                break;
+            case T_FLOAT:
+                inst->type = INST_FMOV;
+                inst->mc.fmov.imm = false;
+                break;
+            default:
+                raise error;
+        }
+    }
+
+    else raise error;
+}
+
+void emit_str(
+    Inst *inst,
+    Var *var,
+    Var *base,
+    int cons_offset,    /* Populated if a vmem has constant offset. */
+    Var *var_offset,    /* Populated if a vmem has variable offset. */
+    AliasState *state,
+    SelectionContext *sc
+) {
+    /* Ensure input var is a virtual register. */
+    if (var->var_type != VAR_REG) raise error;
+
+    inst->type = INST_STR;
+    inst->mc.has_vmem = true;
+    inst->mc.vregs[0].ind = 0;
+    inst->mc.vregs[0].inst = inst;
+    inst->mc.vregs[0].var = var;
+
+    /* If base var is a stack variable... */
+    if (base->var_type == VAR_STACK)
+        _init_stack_var_vmem(
+            &inst->mc.str.vmem,
+            base,
+            cons_offset,
+            var_offset,
+            inst,
+            state,
+            sc
+        );
+    /* If base var is a global raw address... */
+    else if (base->var_type == VAR_RAW_ADDR)
+        _init_global_var_vmem(
+            &inst->mc.str.vmem,
+            base,
+            inst,
+            state,
+            sc
+        );
+    /* Else, raise error. */
+    else raise error;
+}
+
+void emit_ldr(
+    Inst *inst,
+    Var *var,
+    Var *base,
+    int cons_offset,    /* Populated if a vmem has constant offset. */
+    Var *var_offset,    /* Populated if a vmem has variable offset. */
+    AliasState *state,
+    SelectionContext *sc
+) {
+    /* Ensure input var is a virtual register. */
+    if (var->var_type != VAR_REG) raise error;
+
+    inst->type = INST_LDR;
+    inst->mc.has_vmem = true;
+    inst->mc.vregs[0].ind = 0;
+    inst->mc.vregs[0].inst = inst;
+    inst->mc.vregs[0].var = var;
+
+    /* If base var is a stack variable... */
+    if (base->var_type == VAR_STACK)
+        _init_stack_var_vmem(
+            &inst->mc.ldr.vmem,
+            base,
+            cons_offset,
+            var_offset,
+            inst,
+            state,
+            sc
+        );
+    /* If base var is a global raw address... */
+    else if (base->var_type == VAR_RAW_ADDR)
+        _init_global_var_vmem(
+            &inst->mc.ldr.vmem,
+            base,
+            inst,
+            state,
+            sc
+        );
+    /* Else, raise error. */
+    else raise error;
+}
+
+void lower_copy(Inst *inst, DLL *dll, AliasState *state, SelectionContext *sc) {
+    Var *lhs = inst->ir.copy.lhs.var;
+
+    /* If right side is a constant or virtual register... */
+    if (
+        inst->ir.copy.rhs.id == CONST
+        || inst->ir.copy.rhs.var->var_type == VAR_REG
+    ) {
+        /* If left side is a virtual register, emit MOV instruction. */
+        if (lhs->var_type == VAR_REG) {
+            Inst *mov = newinst();
+            emit_mov(mov, lhs, &inst->ir.copy.rhs);
+            push_dll_elem(mov, dll);
+        }
+        /* If left side is a stack variable and right side is
+         * a constant, emit STR instruction. */
+        else if (inst->ir.copy.rhs.id == CONST) {
+            Var *var = newvar();
+            Inst *mov = newinst();
+            emit_mov(mov, var, &inst->ir.copy.rhs);
+            push_dll_elem(mov, dll);
+
+            Inst *str = newinst();
+            emit_str(str, var, lhs, 0, NULL, state, sc);
+            push_dll_elem(str, dll);
+        }
+        /* If left side is a stack variable and right side is
+         * a virtual register, directly store the right side. */
+        else {
+            Var *rhs = inst->ir.copy.rhs.var;
+            Inst *str = newinst();
+            emit_str(str, rhs, lhs, 0, NULL, state, sc);
+            push_dll_elem(str, dll);
+        }
+    }
+    /* If right side is a stack variable... */
+    else {
+        Var *rhs = inst->ir.copy.rhs.var;
+
+        /* If left side is a virtual register, directly load
+         * from the right side location. */
+        if (lhs->var_type == VAR_REG) {
+            Inst *ldr = newinst();
+            emit_ldr(ldr, lhs, rhs, 0, NULL, state, sc);
+            push_dll_elem(ldr, dll);
+        }
+        /* If left side is a stack variable, load right side
+         * into a temp variable, and emit STR. */
+        else {
+            Var *var = newvar();
+            Inst *ldr = newinst();
+            emit_ldr(ldr, var, rhs, 0, NULL, state, sc);
+            push_dll_elem(ldr, dll);
+
+            Inst *str = newinst();
+            emit_str(str, var, lhs, 0, NULL, state, sc);
+            push_dll_elem(str, dll);
+        }
+    }
+}
+
+void lower_add(Inst *inst, DLL *dll, AliasState *state, SelectionContext *sc) {
+    /* If any rhs operand is a stack variable, load to reg. */
+
+    /* If lhs is a stack variable, create a tmp reg variable. */
+
+    /* Create ADD instruction. */
+
+    /* If lhs is a stack variable, store to memory. */
+}
+
+void lower(Inst *inst, DLL *new_insts, AliasState *state, SelectionContext *sc) {
+    switch (inst->type) {
+        case IR_COPY:
+            lower_copy(inst, new_insts, state, sc);
+            return;
         case ...:
             ...
+        case IR_ADD:
+            lower_add(inst, new_insts, state, sc);
 
         case a[i] = b:
             if a, i, b are vreg:

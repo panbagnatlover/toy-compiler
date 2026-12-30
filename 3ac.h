@@ -1,4 +1,4 @@
-/* Three-address code */
+/* Three-address code. */
 
 #ifndef H_3AC
 #define H_3AC

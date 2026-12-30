@@ -30,7 +30,7 @@ ErrCode put_str_token_lookup(
     TokenIDLookup lookup;
     lookup.token_id = token_id;
 
-    /* If word represents a basic type, populate type_id.
+    /* If word represents a basic type, populate type.
      * Else, populate a string. */
     if (strcmp(aref.ref, "int") == 0) {
         lookup.type = c->int_type;
@@ -657,7 +657,7 @@ Label *newlabel(Context *c) {
 Operand bool_operand(bool val) {
     Operand o;
     o.id = CONST;
-    o.constant.type_id = T_BOOL;
+    o.constant.type = T_BOOL;
     o.constant.boo = val;
     return o;
 }
@@ -665,7 +665,7 @@ Operand bool_operand(bool val) {
 Operand num_operand(int val) {
     Operand o;
     o.id = CONST;
-    o.constant.type_id = T_INT;
+    o.constant.type = T_INT;
     o.constant.num = val;
     return o;
 }
@@ -673,7 +673,7 @@ Operand num_operand(int val) {
 Operand float_operand(float val) {
     Operand o;
     o.id = CONST;
-    o.constant.type_id = T_FLOAT;
+    o.constant.type = T_FLOAT;
     o.constant.flo = val;
     return o;
 }

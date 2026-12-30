@@ -37,7 +37,7 @@
 void print_operand(Operand a) {
     switch (a.id) {
         case CONST:
-            switch (a.constant.type_id) {
+            switch (a.constant.type) {
                 case T_INT:
                     printf("%d", a.constant.num);
                     break;

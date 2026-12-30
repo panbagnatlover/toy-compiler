@@ -59,6 +59,8 @@ TODO:
     maybe representing location in pool?
     - assign each oeprand, variable a pool index id, built
     into the newvar() and newoperand() functions
+- Hygiene
+    - Clean unnecessary union naming in structs
 
 0. Utils
 - Order blocks in reverse postorder

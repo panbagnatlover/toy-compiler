@@ -37,9 +37,11 @@ typedef struct {
      * Each element is a sorted array of intervals.
      * Allows O(1) lookup of intervals. */
     Array reg_intervals;
+
+    uint8_t used_callee_saved_reg[NUM_REG];
 } RegAllocContext;
 
-void allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDFAObject *objs);
+RegAllocContext *allocation(Array *blocks, Array *block_weights, LoopContext *lc, LivenessDFAObject *objs);
 void post_alloc_peephole(Array *blocks, RegAllocContext *c);
 
 #endif

@@ -32,7 +32,6 @@ void push_dll(DLL *arr, DLL *dll) {
     if (arr->head) arr->head->prev = tail;
     if (tail) tail->next = arr->head;
     dll->size += arr->size;
-    free_dll(arr);
 }
 
 /* Insert a DLL array in another DLL array,

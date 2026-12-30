@@ -48,7 +48,7 @@ int backend(Context *c) {
     tag_var_type(blocks);
 
     /* Instruction selection. */
-    blocks = selection(blocks, c);  // TODO: dominator and memory chain
+    blocks = selection(blocks, c);  // TODO: memory chain
     simplifyCFG(entry);
     blocks = orderCFG(entry);
 
@@ -67,7 +67,7 @@ int backend(Context *c) {
     scheduling(blocks, true, objs);
 
     /* Register allocation. */
-    allocation(blocks, block_weights, loop_c, objs);
+    RegAllocContext *alloc_c = allocation(blocks, block_weights, loop_c, objs);
 
     /* Run simplification after allocation. */
     simplifyCFG(entry);
@@ -79,7 +79,9 @@ int backend(Context *c) {
     /* Lower stack-allocated variables to
      * stack locations and legalize constants
      * in instructions. */
-    var2stack(blocks, c);
+    size_t offset = var2stack(blocks, c);
+    epilogue(b_exit, offset, alloc_c);
+    prologue(b_entry, offset, alloc_c);
 
     /* 2nd round scheduling. */
     scheduling(blocks, false, NULL);
@@ -97,7 +99,6 @@ cleanup:
  TODO for tmr:
  1. follow up - SArray insertion and removal O(n)
  2. Prologue and epilogue
- 5. mem chain
 */
 
 /* 

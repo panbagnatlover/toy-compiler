@@ -84,8 +84,59 @@ ErrCode mem2reg(Array *blocks, AliasState *alias_state) {
     return ErrCode;
 }
 
-void var2stack(Array *blocks, Context *c) {
-    size_t curr_offset = 0;
+void prologue(Block *b_entry, size_t offset, RegAllocContext *c) {
+    Inst *inst;
+    /* Save callee-managed register state. */
+    offset = (offset + REG_ALIGNMENT - 1) & ~(REG_ALIGNMENT - 1);
+    for (uint8_t r = 0; r < NUM_REG; r++) {
+        if (c->used_callee_saved_reg[r]) {
+            inst = STR r, [SP, offset];
+            push_dll_elem(&inst, &b_entry->insts);
+            offset += reg size;
+        }
+    }
+
+    /* Align SP frame. */
+    offset += 16;
+    size_t stack_size = (offset + STACK_ALIGNMENT - 1) & ~(STACK_ALIGNMENT - 1);
+
+    /* Execute the following:
+     * Store previous frame FP's value at SP - 8;
+     * Copy SP - 8 to current frame's FP;
+     * Move current frame's SP to top of the stack. */
+    inst = ADD FP, SP, #(stack_size - 16);
+    insert_dll_elem(inst, b_entry->insts.head, &b_entry->insts);
+    inst = STP FP, LR, [SP, #(stack_size - 16)];
+    insert_dll_elem(inst, b_entry->insts.head, &b_entry->insts);
+    inst = SUB SP, SP, stack_size;
+    insert_dll_elem(inst, b_entry->insts.head, &b_entry->insts);
+}
+
+/* Generate epilogue. */
+size_t epilogue(Block *b_exit, size_t offset, size_t stack_size, RegAllocContext *c) {
+    Inst *inst;
+    /* Restore callee-managed register state. */
+    offset = (offset + REG_ALIGNMENT - 1) & ~(REG_ALIGNMENT - 1);
+    for (uint8_t r = 0; r < NUM_REG; r++) {
+        if (c->used_callee_saved_reg[r]) {
+            inst = LDR r, [SP, offset];
+            push_dll_elem(&inst, &b_exit->insts);
+            offset += reg size;
+        }
+    }
+
+    inst = LDP FP, LR, [SP, #(stack_size - 16)];
+    push_dll_elem(&inst, &b_exit->insts);
+    inst = ADD SP, SP, #stack_size;
+    push_dll_elem(&inst, &b_exit->insts);
+    inst = RET;
+    push_dll_elem(&inst, &b_exit->insts);
+
+    return offset;
+}
+
+size_t var2stack(Array *blocks, Context *c) {
+    size_t curr_offset = 0;  // 0 byte from SP
 
     /* For each stack-allocated variable, assign it
      * a stack offset location. */
@@ -117,8 +168,7 @@ void var2stack(Array *blocks, Context *c) {
             }
         }
     }
-
-    // TODO: align 16-byte SP
+    return curr_offset;
 }
 
 void legalize_ldr(Inst *inst, Block *block) {
