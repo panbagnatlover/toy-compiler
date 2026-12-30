@@ -807,7 +807,7 @@ ErrCode decl_analyzer(Node *node, size_t curr, Context *c) {
     }
 
     /* Create new var and push to var table */
-    Var *s = newsym(id->id.name, node->decl.type, c);
+    Var *s = newvar(id->id.name, node->decl.type, c);
     if (!s) return INTERNAL_ERR;
 
     ErrCode e = put_sym(s, curr, c);

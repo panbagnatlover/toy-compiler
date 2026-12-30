@@ -1,6 +1,9 @@
 /* Instruction as doubly linked list. */
-#ifndef H_INSTRUCTION
-#define H_INSTRUCTION
+/* TODO - casting */
+/* TODO - assess having a vmem array. */
+/* TODO - vregs[0] reserved for lhs. rhs starts at idx 1. */
+#ifndef H_INST
+#define H_INST
 
 #include <stdlib.h>
 #include <stdbool.h>
@@ -42,7 +45,9 @@ typedef enum {
     INST_MOV,
     INST_FMOV,
     INST_ADD,
-    INST_SUB
+    INST_FADD,
+    INST_SUB,
+    INST_FSUB
 } InstType;
 
 /* IR instructions. */
@@ -70,17 +75,21 @@ typedef struct {
     union {
         struct {
             bool imm;  // Whether RHS is a constant.
-            int int_c;  // Unpopulated if imm == false.
+            int int_c; // Unpopulated if imm == false.
         } mov;
 
         struct {
-            bool imm;
-            float fp_c;
+            bool imm;   // Whether RHS is a constant.
+            float fp_c; // Unpopulated if imm == false.
         } fmov;
 
         struct {
             VMem vmem;
         } str;
+
+        struct {
+            VMem vmem;
+        } ldr;
 
         struct {
             void *des; /* Not used after block construction. */
@@ -89,10 +98,6 @@ typedef struct {
         struct {
             void *des; /* Not used after block construction. */
         } cond;  // TODO - go in tmp inst info
-
-        struct {
-            VMem vmem;
-        } ldr;
     };
 } MInst;
 

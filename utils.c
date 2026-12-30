@@ -560,7 +560,7 @@ Var *get_sym(char *name, size_t ind, Context *c) {
 }
 
 /* Create a new var in arena */
-Var *newsym(char *name, Type *type, Context *c) {
+Var *newvar(char *name, Type *type, Context *c) {
     Var s;
     s.name = name;
     s.type = type;

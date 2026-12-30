@@ -100,13 +100,13 @@ void create_use_def_chain(
     if (!d) {
         d = newchain(); // TODO create new chain on arena;
         d->type = CHAIN_DEF;
-        d->owner = &def_inst->vregs[lhs_ind];
+        d->owner = &def_inst->mc.vregs[lhs_ind];
         def_info->chains[lhs_ind] = d;
     }
     if (!u) {
         u = newchain();
         u->type = CHAIN_USE;
-        u->owner = &use_inst->vregs[rhs_ind];
+        u->owner = &use_inst->mc.vregs[rhs_ind];
         use_info->chains[rhs_ind] = u;
     }
 
@@ -421,7 +421,6 @@ void _init_vreg_var_vmem(
     Var *var,
     Inst *inst,
     PointToSet *pt_set,
-    AliasState *state,
     SelectionContext *sc
 ) {
     Array *info_arr = &sc->inst_info_arr;
@@ -445,10 +444,12 @@ void _init_vreg_var_vmem(
 }
 
 /* Create MOV or FMOV instruction. */
-void emit_mov(Inst *inst, Var *l, Operand *r) {
+void emit_mov(DLL *dll, Var *l, Operand *r) {
     /* Ensure left side is a virtual register. */
     if (l->var_type != VAR_REG) raise error;
 
+    Inst *inst = newinst();
+    inst->mc.has_vmem = false;
     inst->mc.vregs[0].ind = 0;
     inst->mc.vregs[0].inst = inst;
     inst->mc.vregs[0].var = l;
@@ -501,12 +502,14 @@ void emit_mov(Inst *inst, Var *l, Operand *r) {
     }
 
     else raise error;
+
+    push_dll_elem(inst, dll);
 }
 
 void emit_str(
-    Inst *inst,
-    Var *var,
-    Var *base,
+    DLL *dll,
+    Var *var,           /* Virtual register. */
+    Var *base,          /* Base stack variable. */
     int cons_offset,    /* Populated if a vmem has constant offset. */
     Var *var_offset,    /* Populated if a vmem has variable offset. */
     AliasState *state,
@@ -515,6 +518,7 @@ void emit_str(
     /* Ensure input var is a virtual register. */
     if (var->var_type != VAR_REG) raise error;
 
+    Inst *inst = newinst();
     inst->type = INST_STR;
     inst->mc.has_vmem = true;
     inst->mc.vregs[0].ind = 0;
@@ -543,12 +547,14 @@ void emit_str(
         );
     /* Else, raise error. */
     else raise error;
+
+    push_dll_elem(inst, dll);
 }
 
 void emit_ldr(
-    Inst *inst,
-    Var *var,
-    Var *base,
+    DLL *dll,
+    Var *var,           /* Virtual register. */
+    Var *base,          /* Base stack variable. */
     int cons_offset,    /* Populated if a vmem has constant offset. */
     Var *var_offset,    /* Populated if a vmem has variable offset. */
     AliasState *state,
@@ -557,6 +563,7 @@ void emit_ldr(
     /* Ensure input var is a virtual register. */
     if (var->var_type != VAR_REG) raise error;
 
+    Inst *inst = newinst();
     inst->type = INST_LDR;
     inst->mc.has_vmem = true;
     inst->mc.vregs[0].ind = 0;
@@ -585,9 +592,43 @@ void emit_ldr(
         );
     /* Else, raise error. */
     else raise error;
+
+    push_dll_elem(inst, dll);
 }
 
-void lower_copy(Inst *inst, DLL *dll, AliasState *state, SelectionContext *sc) {
+/* Emit ADD or FADD instruction. Recall that type casting
+ * is done in frontend, so all input variables are either
+ * all ints or all floats. */
+void emit_add(DLL *dll, Var *lhs, Var *rhs1, Var *rhs2) {
+    Inst *inst = newinst();
+    inst->mc.has_vmem = false;
+
+    inst->mc.vregs[0].ind = 0;
+    inst->mc.vregs[0].inst = inst;
+    inst->mc.vregs[0].var = lhs;
+
+    inst->mc.vregs[1].ind = 1;
+    inst->mc.vregs[1].inst = inst;
+    inst->mc.vregs[1].var = rhs1;
+
+    inst->mc.vregs[2].ind = 2;
+    inst->mc.vregs[2].inst = inst;
+    inst->mc.vregs[2].var = rhs2;
+
+    if (lhs->type->id == T_INT) inst->type = INST_ADD;
+    else if (lhs->type->id == T_FLOAT) inst->type = INST_FADD;
+    else raise error;
+
+    push_dll_elem(inst, dll);
+}
+
+void lower_copy(
+    Inst *inst,     /* IR instruction to lower. */
+    DLL *dll,
+    AliasState *state,
+    SelectionContext *sc,
+    Context *c
+) {
     Var *lhs = inst->ir.copy.lhs.var;
 
     /* If right side is a constant or virtual register... */
@@ -597,29 +638,20 @@ void lower_copy(Inst *inst, DLL *dll, AliasState *state, SelectionContext *sc) {
     ) {
         /* If left side is a virtual register, emit MOV instruction. */
         if (lhs->var_type == VAR_REG) {
-            Inst *mov = newinst();
-            emit_mov(mov, lhs, &inst->ir.copy.rhs);
-            push_dll_elem(mov, dll);
+            emit_mov(dll, lhs, &inst->ir.copy.rhs);
         }
         /* If left side is a stack variable and right side is
          * a constant, emit STR instruction. */
         else if (inst->ir.copy.rhs.id == CONST) {
-            Var *var = newvar();
-            Inst *mov = newinst();
-            emit_mov(mov, var, &inst->ir.copy.rhs);
-            push_dll_elem(mov, dll);
-
-            Inst *str = newinst();
-            emit_str(str, var, lhs, 0, NULL, state, sc);
-            push_dll_elem(str, dll);
+            Var *var = newvar(NULL, inst->ir.copy.rhs.constant.type, c);
+            emit_mov(dll, var, &inst->ir.copy.rhs);
+            emit_str(dll, var, lhs, 0, NULL, state, sc);
         }
         /* If left side is a stack variable and right side is
          * a virtual register, directly store the right side. */
         else {
             Var *rhs = inst->ir.copy.rhs.var;
-            Inst *str = newinst();
-            emit_str(str, rhs, lhs, 0, NULL, state, sc);
-            push_dll_elem(str, dll);
+            emit_str(dll, rhs, lhs, 0, NULL, state, sc);
         }
     }
     /* If right side is a stack variable... */
@@ -629,44 +661,80 @@ void lower_copy(Inst *inst, DLL *dll, AliasState *state, SelectionContext *sc) {
         /* If left side is a virtual register, directly load
          * from the right side location. */
         if (lhs->var_type == VAR_REG) {
-            Inst *ldr = newinst();
-            emit_ldr(ldr, lhs, rhs, 0, NULL, state, sc);
-            push_dll_elem(ldr, dll);
+            emit_ldr(dll, lhs, rhs, 0, NULL, state, sc);
         }
         /* If left side is a stack variable, load right side
          * into a temp variable, and emit STR. */
         else {
-            Var *var = newvar();
-            Inst *ldr = newinst();
-            emit_ldr(ldr, var, rhs, 0, NULL, state, sc);
-            push_dll_elem(ldr, dll);
-
-            Inst *str = newinst();
-            emit_str(str, var, lhs, 0, NULL, state, sc);
-            push_dll_elem(str, dll);
+            Var *var = newvar(NULL, rhs->type, c);
+            emit_ldr(dll, var, rhs, 0, NULL, state, sc);
+            emit_str(dll, var, lhs, 0, NULL, state, sc);
         }
     }
 }
 
-void lower_add(Inst *inst, DLL *dll, AliasState *state, SelectionContext *sc) {
-    /* If any rhs operand is a stack variable, load to reg. */
+void lower_add(
+    Inst *inst,
+    DLL *dll,
+    AliasState *state,
+    SelectionContext *sc,
+    Context *c
+) {
+    /* If any rhs operand is a constant or stack variable,
+     * load it to a register. */
+    Var *rhs1;
+    if (inst->ir.add.rhs1.id == CONST) {
+        rhs1 = newvar(NULL, inst->ir.add.rhs1.constant.type, c);
+        emit_mov(dll, rhs1, &inst->ir.add.rhs1);
+    }
+    else if (inst->ir.add.rhs1.var->var_type != VAR_REG) {
+        rhs1 = newvar(NULL, inst->ir.add.rhs1.var->type, c);
+        Var *rhs = inst->ir.add.rhs1.var;
+        emit_ldr(dll, rhs1, rhs, 0, NULL, state, sc);
+    }
+    else rhs1 = inst->ir.add.rhs1.var;
+
+    Var *rhs2;
+    if (inst->ir.add.rhs2.id == CONST) {
+        rhs2 = newvar(NULL, inst->ir.add.rhs2.constant.type, c);
+        emit_mov(dll, rhs2, &inst->ir.add.rhs2);
+    }
+    else if (inst->ir.add.rhs2.var->var_type != VAR_REG) {
+        rhs2 = newvar(NULL, inst->ir.add.rhs2.var->type, c);
+        Var *rhs = inst->ir.add.rhs2.var;
+        emit_ldr(dll, rhs2, rhs, 0, NULL, state, sc);
+    }
+    else rhs2 = inst->ir.add.rhs2.var;
 
     /* If lhs is a stack variable, create a tmp reg variable. */
+    Var *lhs = inst->ir.add.lhs.var;
+    Var *var = lhs;
+    if (lhs->var_type != VAR_REG) var = newvar(NULL, lhs->type, c);
 
     /* Create ADD instruction. */
+    emit_add(dll, var, rhs1, rhs2);
 
     /* If lhs is a stack variable, store to memory. */
+    if (lhs->var_type != VAR_REG) {
+        emit_str(dll, var, lhs, 0, NULL, state, sc);
+    }
 }
 
-void lower(Inst *inst, DLL *new_insts, AliasState *state, SelectionContext *sc) {
+void lower(
+    Inst *inst,
+    DLL *new_insts,
+    AliasState *state,
+    SelectionContext *sc,
+    Context *c
+) {
     switch (inst->type) {
         case IR_COPY:
-            lower_copy(inst, new_insts, state, sc);
+            lower_copy(inst, new_insts, state, sc, c);
             return;
         case ...:
             ...
         case IR_ADD:
-            lower_add(inst, new_insts, state, sc);
+            lower_add(inst, new_insts, state, sc, c);
 
         case a[i] = b:
             if a, i, b are vreg:

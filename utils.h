@@ -49,7 +49,7 @@ Node *unary_node(Unary op, Node *child, int line, Context *c);
 /* Vars */
 ErrCode put_sym(Var *sym, size_t ind, Context *c);
 Var *get_sym(char *name, size_t ind, Context *c);
-Var *newsym(char *name, Type *type, Context *c);
+Var *newvar(Type *type, Context *c);
 Var *newtemp(Type *type, Context *c);
 ErrCode sym_table(size_t parent_ind, Context *c);
 size_t str_intern_hash(const void *key, const size_t cap);
